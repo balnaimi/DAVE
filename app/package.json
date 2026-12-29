@@ -1,7 +1,7 @@
 {
   "name": "dave",
   "productName": "DAVE",
-  "version": "5.9.0",
+  "version": "5.10.0",
   "description": "DAVE — Download And View Easily · Download Audio Video Everywhere",
   "main": "src/main.js",
   "author": {
@@ -61,10 +61,10 @@
   },
   "electronRuntime": "45.5.0+wvcus (castLabs, Widevine L3)",
   "vendor": {
-    "hls.js": "1.7.5",
     "ffmpeg": "9.1-static (BtbN stable branch)",
     "yt-dlp": "2026.12.12",
-    "widevine-cdm": "4.10.3112.0"
+    "widevine-cdm": "4.10.3112.0",
+    "shaka-player": "5.4.0"
   },
   "displayName": "DAVE",
   "homepage": "https://balnaimi.github.io/DAVE/",

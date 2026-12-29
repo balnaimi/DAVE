@@ -3965,11 +3965,21 @@ async function runAudit() {
         const width = v.videoWidth;
         v.currentTime = 300;
         await new Promise((r) => setTimeout(r, 3500));
-        return { playing: started, width, seekedTo: Math.round(v.currentTime), duration: Math.round(v.duration) };
+        return {
+          playing: started,
+          width,
+          seekedTo: Math.round(v.currentTime),
+          duration: Math.round(v.duration),
+          engine: Boolean(window.shaka && window.shaka.Player),
+          hlsJs: Boolean(window.Hls),
+        };
       })()`);
     } catch (e) { probe = { error: String(e) }; }
     add('player.hls', probe.playing === true && probe.width > 0, probe);
     add('player.hls-seek', Number(probe.seekedTo) >= 290, { seekedTo: probe.seekedTo, duration: probe.duration });
+    add('player.engine', probe.engine === true && probe.hlsJs === false, {
+      engine: probe.engine, hlsJs: probe.hlsJs,
+    });
 
     /* ---------- 7a-1b) Player: subtitles - local file and menu ---------- */
     let localSubs = {};
@@ -4232,17 +4242,168 @@ async function runAudit() {
       clearWatchPosition(auditFileKey);
     } catch { /* ignore */ }
 
-    /* ---------- 7c) Player: DASH shows a clear message ---------- */
-    await view('file://' + path.join(UI_DIR, 'player.html')
-      + '?src=' + encodeURIComponent('https://example.com/x.mpd') + '&type=dash&t=' + MEDIA_TOKEN);
-    await sleep(2500);
-    let dashMsg = '';
+    /* ---------- 7c) Player: local DASH stream ---------- */
+    let dashServer = null;
+    const dashKey = `audit-dash-${auditStamp}`;
     try {
-      dashMsg = await guestWc().executeJavaScript("document.getElementById('msg').classList.contains('show') ? document.getElementById('msg-title').textContent : ''");
-    } catch { /* ignore */ }
-    add('player.dash-message', String(dashMsg).includes('DASH'), { message: dashMsg });
+      const http = require('node:http');
+      const dashDir = path.join(APP_ROOT, 'test', 'dash');
+      const dashTypes = { '.mpd': 'application/dash+xml', '.m4s': 'video/iso.segment' };
+      dashServer = http.createServer((req, res) => {
+        const reqUrl = new URL(req.url, 'http://127.0.0.1');
+        const name = decodeURIComponent(reqUrl.pathname.slice(1));
+        if (!/^(?:manifest\.mpd|init-[01]\.m4s|chunk-[01]-\d{5}\.m4s)$/.test(name)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        let data;
+        try { data = fs.readFileSync(path.join(dashDir, name)); } catch {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          'content-type': dashTypes[path.extname(name)] || 'application/octet-stream',
+          'content-length': data.length,
+          'accept-ranges': 'bytes',
+          'cache-control': 'no-store',
+        });
+        res.end(data);
+      });
+      const dashPort = await new Promise((resolve) => {
+        dashServer.listen(0, '127.0.0.1', () => resolve(dashServer.address().port));
+      });
+      const dashBase = `http://127.0.0.1:${dashPort}/`;
+      const dashPlayer = 'file://' + path.join(UI_DIR, 'player.html')
+        + '?src=' + encodeURIComponent(dashBase + 'manifest.mpd')
+        + '&type=dash&ref=' + encodeURIComponent(dashBase)
+        + '&title=' + encodeURIComponent('DASH audit')
+        + '&key=' + encodeURIComponent(dashKey)
+        + '&t=' + MEDIA_TOKEN;
+      await view(dashPlayer);
+      let dashProbe = {};
+      for (let i = 0; i < 80; i += 1) {
+        await sleep(250);
+        try {
+          dashProbe = await guestWc().executeJavaScript(`(async () => {
+            const v = document.querySelector('video');
+            if (!v) return {};
+            const started = !v.paused && v.currentTime > 0;
+            const beforeSeek = Math.round(v.currentTime * 10) / 10;
+            if (!started) {
+              return {
+                started,
+                ready: v.readyState,
+                width: v.videoWidth,
+                duration: Math.round(v.duration),
+                message: document.getElementById('msg').classList.contains('show')
+                  ? document.getElementById('msg-title').textContent : '',
+              };
+            }
+            v.currentTime = 12;
+            await new Promise((r) => setTimeout(r, 1200));
+            return {
+              started,
+              ready: v.readyState,
+              width: v.videoWidth,
+              duration: Math.round(v.duration),
+              beforeSeek,
+              afterSeek: Math.round(v.currentTime * 10) / 10,
+              engine: Boolean(window.shaka && window.shaka.Player),
+              message: document.getElementById('msg').classList.contains('show')
+                ? document.getElementById('msg-title').textContent : '',
+            };
+          })()`);
+        } catch (e) { dashProbe = { error: String(e && e.message || e).slice(0, 160) }; }
+        if (dashProbe && dashProbe.started && dashProbe.afterSeek !== undefined) break;
+        if (dashProbe && dashProbe.message) break;
+      }
+      add('player.dash', dashProbe.started === true && Number(dashProbe.width) > 0
+        && Number(dashProbe.duration) >= 20 && dashProbe.engine === true, dashProbe);
+      await guestWc().executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) v.pause(); return true; })()`).catch(() => {});
+      await sleep(500);
+      clearWatchPosition(dashKey);
+    } catch (e) {
+      add('player.dash', false, { error: String((e && e.message) || e).slice(0, 160) });
+    } finally {
+      try { if (dashServer && dashServer.closeAllConnections) dashServer.closeAllConnections(); } catch { /* ignore */ }
+      try { if (dashServer) dashServer.close(); } catch { /* ignore */ }
+    }
 
-    /* ---------- 7c-2) Player: a 404 shows a message instead of a black screen ---------- */
+    /* ---------- 7c-2) Player: HLS TS segments disguised with a BMP header ---------- */
+    let hlsBmpServer = null;
+    const hlsBmpKey = `audit-hls-bmp-${auditStamp}`;
+    try {
+      const http = require('node:http');
+      const hlsBmpDir = path.join(APP_ROOT, 'test', 'hls-bmp');
+      hlsBmpServer = http.createServer((req, res) => {
+        const reqUrl = new URL(req.url, 'http://127.0.0.1');
+        const name = decodeURIComponent(reqUrl.pathname.slice(1));
+        if (!/^(?:playlist\.m3u8|seg-\d{3})$/.test(name)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        let data;
+        try { data = fs.readFileSync(path.join(hlsBmpDir, name)); } catch {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          'content-type': name === 'playlist.m3u8'
+            ? 'application/vnd.apple.mpegurl' : 'image/bmp',
+          'content-length': data.length,
+          'cache-control': 'no-store',
+        });
+        res.end(data);
+      });
+      const hlsBmpPort = await new Promise((resolve) => {
+        hlsBmpServer.listen(0, '127.0.0.1', () => resolve(hlsBmpServer.address().port));
+      });
+      const hlsBmpBase = `http://127.0.0.1:${hlsBmpPort}/`;
+      const hlsBmpPlayer = 'file://' + path.join(UI_DIR, 'player.html')
+        + '?src=' + encodeURIComponent(hlsBmpBase + 'playlist.m3u8')
+        + '&type=hls&ref=' + encodeURIComponent(hlsBmpBase)
+        + '&title=' + encodeURIComponent('Disguised TS audit')
+        + '&key=' + encodeURIComponent(hlsBmpKey)
+        + '&t=' + MEDIA_TOKEN;
+      await view(hlsBmpPlayer);
+      let bmpProbe = {};
+      for (let i = 0; i < 80; i += 1) {
+        await sleep(250);
+        try {
+          bmpProbe = await guestWc().executeJavaScript(`(() => {
+            const v = document.querySelector('video');
+            if (!v) return {};
+            return {
+              playing: !v.paused && v.currentTime > 0,
+              ready: v.readyState,
+              width: v.videoWidth,
+              duration: Math.round(v.duration),
+              engine: Boolean(window.shaka && window.shaka.Player),
+              message: document.getElementById('msg').classList.contains('show')
+                ? document.getElementById('msg-title').textContent : '',
+            };
+          })()`);
+        } catch (e) { bmpProbe = { error: String(e && e.message || e).slice(0, 160) }; }
+        if (bmpProbe && bmpProbe.playing && bmpProbe.width > 0) break;
+        if (bmpProbe && bmpProbe.message) break;
+      }
+      add('player.hls-disguised', bmpProbe.playing === true && Number(bmpProbe.width) > 0
+        && Number(bmpProbe.duration) >= 14 && bmpProbe.engine === true, bmpProbe);
+      await guestWc().executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) v.pause(); return true; })()`).catch(() => {});
+      await sleep(500);
+      clearWatchPosition(hlsBmpKey);
+    } catch (e) {
+      add('player.hls-disguised', false, { error: String((e && e.message) || e).slice(0, 160) });
+    } finally {
+      try { if (hlsBmpServer && hlsBmpServer.closeAllConnections) hlsBmpServer.closeAllConnections(); } catch { /* ignore */ }
+      try { if (hlsBmpServer) hlsBmpServer.close(); } catch { /* ignore */ }
+    }
+
+    /* ---------- 7c-3) Player: a 404 shows a message instead of a black screen ---------- */
     await view('file://' + path.join(UI_DIR, 'player.html')
       + '?src=' + encodeURIComponent('https://test-streams.mux.dev/x36xhzz/nope.m3u8')
       + '&type=hls&t=' + MEDIA_TOKEN);

@@ -23,5 +23,5 @@ remote code execution are especially welcome.
 
 ## Third-party components
 
-Electron/Chromium, Widevine CDM, yt-dlp, ffmpeg, hls.js and filter lists are third-party
+Electron/Chromium, Widevine CDM, yt-dlp, ffmpeg, Shaka Player and filter lists are third-party
 components with their own security processes. See `THIRD_PARTY_NOTICES.md`.

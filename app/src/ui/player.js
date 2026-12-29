@@ -43,6 +43,10 @@ const subsNote = document.getElementById('subs-note');
 
 const DIRECT = params.get('direct') === '1';
 
+let shakaPlayer = null;
+let shakaProxyRegistered = false;
+let shakaFailed = false;
+
 const proxied = (url) => (DIRECT ? url : `bvmedia://media/?u=${encodeURIComponent(url)}`
   + `&r=${encodeURIComponent(REF)}&t=${encodeURIComponent(TOKEN)}`);
 const proxiedSubtitle = (url) => `bvmedia://media/?u=${encodeURIComponent(url)}`
@@ -78,6 +82,18 @@ function showMessage(title, body, detail) {
   msg.classList.add('show');
   bar.classList.remove('hidden');
 }
+
+document.getElementById('msg-retry').addEventListener('click', () => location.reload());
+document.getElementById('msg-back').addEventListener('click', () => history.back());
+document.getElementById('msg-copy').addEventListener('click', async () => {
+  const button = document.getElementById('msg-copy');
+  button.textContent = t('player.copy');
+  try {
+    await navigator.clipboard.writeText(SRC);
+    button.textContent = t('player.copied');
+    setTimeout(() => { button.textContent = t('player.copy'); }, 1800);
+  } catch { /* clipboard unavailable */ }
+});
 
 function hideLoading() {
   loading.classList.remove('show');
@@ -623,10 +639,8 @@ function init() {
 
   loadMeta().catch(() => {});
 
-  if (TYPE === 'hls') {
-    startHls();
-  } else if (TYPE === 'dash') {
-    showMessage(t('player.dashTitle'), t('player.dashBody'));
+  if (TYPE === 'hls' || TYPE === 'dash') {
+    startShaka();
   } else {
     // Direct files: try the original URL first (full Range/seek support),
     // and switch to the proxy only if the server rejects it (hotlink protection)
@@ -634,109 +648,200 @@ function init() {
   }
 }
 
-/* ------------------------------ HLS ------------------------------ */
+/* --------------------------- Adaptive playback (Shaka) --------------------------- */
 
-function startHls() {
-  if (!(window.Hls && window.Hls.isSupported())) {
-    video.src = proxied(SRC);
+function restoreOriginalUri(uri) {
+  try {
+    const parsed = new URL(uri);
+    if (parsed.protocol === 'bvmedia:' && parsed.host === 'media') {
+      return parsed.searchParams.get('u') || uri;
+    }
+  } catch { /* ignore */ }
+  return uri;
+}
+
+function registerShakaProxyScheme() {
+  if (shakaProxyRegistered) return true;
+  const net = window.shaka && window.shaka.net;
+  if (!net || !net.NetworkingEngine || !net.HttpFetchPlugin
+    || typeof net.HttpFetchPlugin.parse !== 'function') return false;
+  try {
+    const priority = net.NetworkingEngine.PluginPriority
+      ? net.NetworkingEngine.PluginPriority.PREFERRED
+      : 2;
+    net.NetworkingEngine.registerScheme('bvmedia', net.HttpFetchPlugin.parse, priority, true, false);
+    shakaProxyRegistered = true;
+    return true;
+  } catch { return false; }
+}
+
+function shakaErrorStatus(error) {
+  if (!error || Number(error.code) !== 1001 || !Array.isArray(error.data)) return 0;
+  const status = Number(error.data[1]);
+  return status >= 100 && status <= 599 ? status : 0;
+}
+
+function shakaErrorDetail(error, status) {
+  const code = Number(error && error.code) || 0;
+  let host = '';
+  try {
+    const uri = Array.isArray(error && error.data) ? error.data[0] : '';
+    host = new URL(restoreOriginalUri(String(uri || SRC))).hostname;
+  } catch { /* ignore */ }
+  return [`Shaka ${code}`, status ? `HTTP ${status}` : '', host].filter(Boolean).join(' · ');
+}
+
+function normalizeSegmentMime(response) {
+  if (!response || !response.headers) return;
+  const key = Object.keys(response.headers).find((name) => name.toLowerCase() === 'content-type');
+  const value = String(key ? response.headers[key] : '').toLowerCase();
+  // Some HLS servers prepend a small BMP header to MPEG-TS segments and serve
+  // them as images. Shaka's TS parser tolerates the header, but it needs the
+  // segment MIME type to be recognized as TS before it will allow playback.
+  if (!/^image\/bmp(?:;|$)/.test(value)) return;
+  if (key) response.headers[key] = 'video/mp2t';
+  else response.headers['content-type'] = 'video/mp2t';
+}
+
+function autoSelectDefaultText() {
+  if (!shakaPlayer) return;
+  try {
+    const tracks = shakaPlayer.getTextTracks();
+    if (!tracks.length || tracks.some((track) => track.active)) return;
+    const primary = tracks.find((track) => track.primary);
+    if (!primary) return;
+    shakaPlayer.selectTextTrack(primary);
+    updateSubtitleButton();
+    if (subtitleOpen) renderSubsMenu();
+  } catch { /* ignore */ }
+}
+
+function startShaka() {
+  const shaka = window.shaka;
+  if (!shaka || !shaka.Player) {
+    showMessage(t('player.streamFailTitle'), t('player.streamFailBody'), 'Shaka Player unavailable');
     return;
   }
 
-  // Route every request through the proxy and restore the original URL so relative URLs resolve correctly
-  class ProxyLoader extends window.Hls.DefaultConfig.loader {
-    load(context, config, callbacks) {
-      const original = context.url;
-      context.url = proxied(original);
-      const onSuccess = callbacks.onSuccess;
-      callbacks.onSuccess = function patched(response, stats, ctx, details) {
-        try {
-          response.url = original;
-          ctx.url = original;
-        } catch { /* ignore */ }
-        return onSuccess.call(this, response, stats, ctx, details);
-      };
-      super.load(context, config, callbacks);
-    }
+  try {
+    if (shaka.polyfill && typeof shaka.polyfill.installAll === 'function') shaka.polyfill.installAll();
+  } catch { /* ignore */ }
+
+  if (typeof shaka.Player.isBrowserSupported === 'function' && !shaka.Player.isBrowserSupported()) {
+    showMessage(t('player.streamFailTitle'), t('player.streamFailBody'), 'MSE is not supported');
+    return;
+  }
+  if (!DIRECT && !registerShakaProxyScheme()) {
+    showMessage(t('player.streamFailTitle'), t('player.streamFailBody'), 'Media proxy scheme unavailable');
+    return;
   }
 
-  const hls = new window.Hls({
-    loader: ProxyLoader,
-    pLoader: ProxyLoader,
-    fLoader: ProxyLoader,
-    enableWorker: true,
-    lowLatencyMode: false,
-    maxBufferLength: 60,
-    backBufferLength: 30,
-  });
+  const player = new shaka.Player();
+  shakaPlayer = player;
+  shakaFailed = false;
 
-  let networkRetries = 0;
-  let mediaRetries = 0;
-
-  const fail = (title, body, detail) => {
-    try { hls.destroy(); } catch { /* ignore */ }
-    showMessage(title, body, detail);
+  const fail = (titleKey, bodyKey, detail) => {
+    if (shakaFailed) return;
+    shakaFailed = true;
+    try { player.destroy(); } catch { /* ignore */ }
+    if (shakaPlayer === player) shakaPlayer = null;
+    showMessage(t(titleKey), t(bodyKey), detail);
   };
 
-  hls.on(window.Hls.Events.ERROR, (_evt, data) => {
-    if (!data) return;
-    report('HLS_ERROR', {
-      type: data.type, details: data.details, fatal: Boolean(data.fatal),
-      status: data.response && data.response.code, url: String(data.url || '').slice(0, 160),
+  const handleError = (error) => {
+    if (!error) return;
+    const code = Number(error.code) || 0;
+    const severity = Number(error.severity) || 0;
+    const critical = shaka.util && shaka.util.Error && shaka.util.Error.Severity
+      ? shaka.util.Error.Severity.CRITICAL : 2;
+    const status = shakaErrorStatus(error);
+    const detail = shakaErrorDetail(error, status);
+    report('SHAKA_ERROR', {
+      code,
+      category: Number(error.category) || 0,
+      severity,
+      status,
+      data: Array.isArray(error.data)
+        ? error.data.slice(0, 5).map((item) => (typeof item === 'string' ? item.slice(0, 160) : typeof item))
+        : [],
       direct: DIRECT,
     });
-    if (!data.fatal) return;
+    if (!code && !severity) {
+      fail('player.streamFailTitle', 'player.streamFailBody', String((error && error.message) || error));
+      return;
+    }
+    if (severity < critical || shakaFailed) return;
 
-    const status = data.response && data.response.code;
-    let host = '';
-    try { host = new URL(data.url || data.frag && data.frag.url || SRC).hostname; } catch { /* ignore */ }
-    const detail = [data.details, status ? `HTTP ${status}` : '', host].filter(Boolean).join(' · ');
-
-    if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-      if (status === 403 || status === 401 || status === 410) {
-        fail(t('player.expiredTitle'), t('player.expiredBody'), detail);
+    if (code === 1001) {
+      if (status === 401 || status === 403 || status === 410) {
+        fail('player.expiredTitle', 'player.expiredBody', detail);
         return;
       }
       if (status === 404) {
-        fail(t('player.notFoundTitle'), t('player.notFoundBody'), detail);
+        fail('player.notFoundTitle', 'player.notFoundBody', detail);
         return;
       }
-      networkRetries += 1;
-
-      // After 3 proxy attempts: try a direct connection (some CDNs allow it)
-      if (networkRetries > 3 && !DIRECT) {
-        report('FALLBACK_DIRECT', { detail });
-        const next = new URL(location.href);
-        next.searchParams.set('direct', '1');
-        location.replace(next.href);
-        return;
-      }
-
-      if (networkRetries <= 3) {
-        const why = data.details || (status ? `HTTP ${status}` : t('player.networkError'));
-        showLoading(t('player.retryProgress', { why, n: networkRetries }));
-        // Growing delay: the CDN may still be releasing the previous player session
-        setTimeout(() => { try { hls.startLoad(); } catch { /* ignore */ } }, 1200 * networkRetries);
-        return;
-      }
-      fail(t('player.networkTitle'), t('player.networkBody'), detail);
+    }
+    if (code >= 6000 && code < 7000) {
+      fail('player.videoFailTitle', 'player.videoFailBody', detail);
       return;
     }
-
-    if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-      mediaRetries += 1;
-      if (mediaRetries <= 2) {
-        try { hls.recoverMediaError(); } catch { /* ignore */ }
-        return;
-      }
-      fail(t('player.decodeTitle'), t('player.decodeBody'), detail);
+    if (code >= 3000 && code < 4000) {
+      fail('player.decodeTitle', 'player.decodeBody', detail);
       return;
     }
+    if (code >= 1000 && code < 2000) {
+      if (!DIRECT) {
+        let next = null;
+        try {
+          next = new URL(location.href);
+          next.searchParams.set('direct', '1');
+        } catch { /* ignore */ }
+        if (next) {
+          report('FALLBACK_DIRECT', { detail });
+          shakaFailed = true;
+          location.replace(next.href);
+          return;
+        }
+      }
+      fail('player.networkTitle', 'player.networkBody', detail);
+      return;
+    }
+    fail('player.streamFailTitle', 'player.streamFailBody', detail);
+  };
 
-    fail(t('player.streamFailTitle'), t('player.streamFailBody'), detail);
-  });
+  player.addEventListener('error', (event) => handleError(event.detail));
 
-  hls.loadSource(SRC); // ProxyLoader handles rewriting and forwarding
-  hls.attachMedia(video);
+  (async () => {
+    try {
+      await player.attach(video);
+      const net = player.getNetworkingEngine();
+      if (net) {
+        if (!DIRECT) {
+          net.registerRequestFilter((type, request) => {
+            if (!request || !Array.isArray(request.uris)) return;
+            request.uris = request.uris.map((uri) => (/^https?:\/\//i.test(uri) ? proxied(uri) : uri));
+          });
+          net.registerResponseFilter((type, response) => {
+            if (!response) return;
+            if (response.uri) response.uri = restoreOriginalUri(response.uri);
+            if (response.originalUri) response.originalUri = restoreOriginalUri(response.originalUri);
+            if (Number(type) === 1 && TYPE === 'hls') normalizeSegmentMime(response);
+          });
+        }
+      }
+      player.configure({
+        streaming: {
+          bufferingGoal: 60,
+          bufferBehind: 30,
+        },
+      });
+      await player.load(SRC, null, TYPE === 'dash' ? 'application/dash+xml' : 'application/x-mpegurl');
+      if (!shakaFailed) autoSelectDefaultText();
+    } catch (error) {
+      handleError(error);
+    }
+  })();
 }
 
 /* ------------------------------ Controls ------------------------------ */
@@ -773,7 +878,7 @@ window.addEventListener('pagehide', () => {
 let triedProxy = false;
 
 video.addEventListener('error', () => {
-  if (TYPE === 'hls') return; // hls.js handles stream errors
+  if (TYPE === 'hls' || TYPE === 'dash') return; // Shaka handles stream errors
 
   if (!triedProxy) {
     triedProxy = true;

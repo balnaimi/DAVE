@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.9.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.10.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -48,7 +48,7 @@ account, no telemetry, and no cloud service.
 | **Media capture** | Detects media requests (HLS, DASH, direct files) while you browse. |
 | **Page extraction** | When a video is only delivered to the browser, extracts its formats into one **VIDEO** card with Play and Download. |
 | **Embedded players** | Media inside embedded frames is labelled with the player/server host; repeated HLS entries are collapsed. |
-| **Clean player** | Plays HLS and direct media with a minimal player, no site scripts or overlays, full keyboard control, and remembers your place per video. |
+| **Clean player** | Plays HLS, DASH and direct media through Shaka Player, with no site scripts or overlays, full keyboard control, and remembers your place per video. |
 | **Subtitles** | Lists subtitle tracks found in the stream or page, and loads local `.srt` / `.vtt` files. |
 | **Clean viewing** | The watch action is primary, a ready notice opens the best video in one click, and Settings can open detected videos automatically with per-site exceptions. |
 | **Browsing history** | Every page you visit is saved locally in a searchable history, opened from the toolbar or with `Ctrl+H`. |
@@ -112,7 +112,7 @@ Pinned runtime components (latest stable at release time):
 |---|---|
 | Electron (castLabs, Widevine) | 45.5.0+wvcus |
 | Chromium / Node (bundled) | 156 / 24 |
-| hls.js | 1.7.5 |
+| Shaka Player | 5.4.0 |
 | @ghostery/adblocker | 2.20.3 |
 | tldts-experimental | 7.4.19 |
 | yt-dlp | 2026.12.12 |
@@ -149,6 +149,8 @@ history, downloads, recording, bookmarks, player shortcuts and troubleshooting.
 
 - **Watch clean** opens the current video in the built-in player, away from the site's scripts and overlays.
   The ready notice appears automatically when a video is detected.
+- **HLS and DASH** streams play in the clean player through Shaka Player. Direct files use the native
+  video element. The player library is bundled locally, so playback does not need a CDN.
 - Settings → **Open videos in the clean player automatically** makes detected videos switch to the clean
   player. Add sites to **Sites that never auto-open** to keep normal browsing there.
 - While a video is present, page pop-ups are blocked instead of replacing the page, and page-initiated

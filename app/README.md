@@ -34,6 +34,7 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
   was sniffed, yt-dlp extracts formats from the page URL and a synthetic `page` stream card is added.
   Same-host audio files (interface sounds) are hidden when that succeeds.
 - Custom privileged scheme `bvmedia://` proxy for media (token-gated, cookie copying, three header profiles).
+  The clean player's HLS and DASH requests are routed through it by Shaka Player.
 - Ad blocking engine: `@ghostery/adblocker`; never blocks media URLs or verification infrastructure.
   Anti-ad-blocker overlays are removed in the renderer and scrolling is restored while the same engine
   keeps blocking ads and trackers. There is no site-allow path.
@@ -85,7 +86,7 @@ npm ci
 
 `--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, pop-up
 blocking, playback guard rules, the clean-watch label/controls, the in-app guide and its translations, the player
-(HLS/direct/error), download pause/resume/persistence and automatic retry, HLS quality-variant dedupe,
+(HLS/DASH/disguised-TS/direct/error and engine selection), download pause/resume/persistence and automatic retry, HLS quality-variant dedupe,
 clean-player fullscreen, subtitle discovery and local subtitle loading, resume playback positions,
 update checking and verified update downloads, browser user-agent stability, browsing history
 recording/search/removal, automatic anti-adblock bypass with no allow-ads prompt, latest-link
@@ -107,7 +108,7 @@ paused, and the Downloads panel restores them on the next launch. Cancel removes
 the working folder. The `download.*` audit checks cover pause, resume,
 persistence, automatic retry, and resume integrity.
 
-## Clean-player state and subtitles
+## Clean-player state, engine and subtitles
 
 The player talks to the main process through the `bvmedia://` scheme. `meta`
 returns the saved position and subtitles collected for the page; `position`
@@ -117,12 +118,26 @@ autoplay, keeps the video paused, and offers Resume or Start over. It reports
 the position every five seconds and on pause, and clears it when the video
 ends.
 
-Subtitles come from HLS manifests (handled by hls.js), `.vtt`/`.srt` requests
-made by the page, and subtitle formats returned by yt-dlp page extraction. The
-player menu lists detected tracks, including captions, and can load a local
-`.srt` or `.vtt` file without copying it into the profile. The decoder handles
-UTF-8/UTF-16 and falls back to Windows-1256, and SRT cues are converted to
-WebVTT in the player.
+Adaptive playback uses **Shaka Player 5.4.0** without its UI bundle
+(`src/ui/vendor/shaka-player.compiled.js`), so the player page keeps DAVE's own
+controls, resume prompt and subtitle menu. Shaka handles both HLS and DASH;
+direct files keep the native `<video>` source and proxy fallback. Shaka's
+`bvmedia` scheme is registered with the bundled HTTP fetch plugin. A request
+filter rewrites every HTTP(S) manifest, segment and license request through the
+proxy, and a response filter restores the original URI so relative playlist and
+MPD references still resolve. Some providers serve MPEG-TS HLS segments with an
+`image/bmp` content type and a 58-byte BMP header; the response filter relabels
+those HLS segments as `video/mp2t` so Shaka's TS parser accepts them. Fatal Shaka
+errors map to the existing expired,
+not-found, network, decode and stream-failure messages; a network failure
+retries the page once with `direct=1` before giving up.
+
+Subtitles come from HLS and DASH manifests (through Shaka's native text
+displayer), `.vtt`/`.srt` requests made by the page, and subtitle formats
+returned by yt-dlp page extraction. The player menu lists detected tracks,
+including captions, and can load a local `.srt` or `.vtt` file without copying
+it into the profile. The decoder handles UTF-8/UTF-16 and falls back to
+Windows-1256, and SRT cues are converted to WebVTT in the player.
 
 ## Browsing history
 
@@ -178,6 +193,7 @@ in the top bar and in Settings.
 ## Third-party licensing
 
 - IBM Plex Sans Arabic: SIL OFL 1.1 (see `src/ui/fonts/OFL.txt`).
-- hls.js: Apache-2.0. @ghostery/adblocker: MPL-2.0. tldts-experimental: MIT. EasyList/EasyPrivacy: their respective terms.
+- Shaka Player 5.4.0: Apache-2.0 (license copy in `src/ui/vendor/shaka-player.LICENSE.txt`).
+  @ghostery/adblocker: MPL-2.0. tldts-experimental: MIT. EasyList/EasyPrivacy: their respective terms.
 - yt-dlp: Unlicense. ffmpeg: GPL build. Widevine CDM: proprietary Google terms.
 - Application code: GPL-3.0-or-later. Full notices: ../THIRD_PARTY_NOTICES.md.

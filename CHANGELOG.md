@@ -4,6 +4,32 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.10.0] — 2026-12-29
+
+### Features
+- Replaced hls.js with **Shaka Player 5.4.0** for the clean player. HLS and DASH links
+  both play directly now; DASH previously stopped at a "not supported" message. Direct
+  files keep the native video element.
+- All HLS and DASH requests (manifests, segments and license requests) go through the
+  token-gated `bvmedia://` proxy. The player registers the scheme with Shaka's HTTP
+  fetch plugin and restores the original URIs so relative playlists and MPDs resolve.
+- HLS streams that serve MPEG-TS segments under an `image/bmp` content type, with a
+  small BMP header before the TS data, are recognised and played. This keeps the clean
+  player compatible with providers that disguise segments to avoid CDN restrictions.
+- Asynchronous playback failures map to the existing expired, not found, network,
+  decode and stream-failure messages. A network failure retries the page once with
+  `direct=1` before giving up.
+- Shaka's native text displayer powers manifest subtitles, including default tracks.
+  Site subtitles and local `.srt`/`.vtt` files keep working through the same menu.
+- The error screen's **Retry**, **Copy link** and **Back** actions now work.
+- Added local DASH and BMP-disguised HLS fixtures, with audit coverage for HLS and
+  DASH playback, engine selection (Shaka, no hls.js), default HLS subtitles, local
+  subtitle loading, disguised TS segments, resume and error messages.
+- Updated the user guide, README, website and third-party notices. The vendored
+  Shaka Player build includes its Apache-2.0 license text.
+
+---
+
 ## [5.9.0] — 2026-12-29
 
 ### Features
