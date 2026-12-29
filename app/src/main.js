@@ -135,7 +135,7 @@ const GENERIC_HLS_FILES = new Set([
 let mainWindow = null;
 let settings = {
   outputDir: '', quality: 'best', autoSniff: true, adblock: true, lang: 'en',
-  autoCleanPlayer: false, autoCleanExcluded: [], blockedHosts: [], updateCheck: true,
+  autoCleanPlayer: false, autoCleanExcluded: [], adblockAllowedSites: [], blockedHosts: [], updateCheck: true,
 };
 
 // Popups, off-site navigations and redirects are blocked while a page has video.
@@ -273,6 +273,7 @@ function loadSettings() {
   settings.autoCleanPlayer = settings.autoCleanPlayer === true;
   settings.updateCheck = settings.updateCheck !== false;
   settings.autoCleanExcluded = cleanHostList(settings.autoCleanExcluded, MAX_EXCLUDED_SITES);
+  settings.adblockAllowedSites = cleanHostList(settings.adblockAllowedSites, MAX_EXCLUDED_SITES);
   settings.blockedHosts = cleanHostList(settings.blockedHosts, MAX_BLOCKED_HOSTS);
   adblockState.enabled = settings.adblock !== false;
   try { fs.mkdirSync(settings.outputDir, { recursive: true }); } catch { /* ignore */ }
@@ -1279,7 +1280,29 @@ function pushAdblockStats() {
     popups: popupsBlocked,
     redirects: redirectsBlocked,
     available: Boolean(adblockState.engine),
+    allowedSites: Array.isArray(settings.adblockAllowedSites) ? settings.adblockAllowedSites : [],
   });
+}
+
+function adblockSiteAllowedForUrl(url) {
+  const site = siteKeyOf(url);
+  return Boolean(site) && Array.isArray(settings.adblockAllowedSites)
+    && settings.adblockAllowedSites.includes(site);
+}
+
+/**
+ * Ad blocking is disabled per site only. Requests are matched against the
+ * top-level browsing context, not the ad iframe's own domain, so allowing ads
+ * on one site does not open exemptions for unrelated pages embedded in it.
+ */
+function adblockAllowedForRequest(details) {
+  let pageUrl = '';
+  try {
+    const wc = details.webContentsId != null ? webContents.fromId(details.webContentsId) : null;
+    if (wc && !wc.isDestroyed()) pageUrl = wc.getURL();
+  } catch { /* ignore */ }
+  if (/^https?:\/\//i.test(pageUrl)) return adblockSiteAllowedForUrl(pageUrl);
+  return adblockSiteAllowedForUrl(details.referrer || '');
 }
 
 function loadAdblockEngine() {
@@ -1307,6 +1330,7 @@ function attachAdblock(ses) {
     if (details.webContentsId == null) return callback({});
     if (details.resourceType === 'media' || NEVER_BLOCK_RE.test(details.url)) return callback({});
     if (CHALLENGE_ALLOW_RE.test(details.url)) return callback({});
+    if (adblockAllowedForRequest(details)) return callback({});
 
     let block = false;
     try {
@@ -2910,6 +2934,7 @@ function registerIpc() {
     redirects: redirectsBlocked,
     available: Boolean(adblockState.engine),
     reason: adblockState.reason,
+    allowedSites: Array.isArray(settings.adblockAllowedSites) ? settings.adblockAllowedSites : [],
   }));
 
   ipcMain.handle('adblock:toggle', () => {
@@ -2925,6 +2950,7 @@ function registerIpc() {
       redirects: redirectsBlocked,
       available: Boolean(adblockState.engine),
       reason: adblockState.reason,
+      allowedSites: Array.isArray(settings.adblockAllowedSites) ? settings.adblockAllowedSites : [],
     };
   });
 
@@ -3096,6 +3122,10 @@ function registerIpc() {
       if (typeof patch.autoCleanPlayer === 'boolean') settings.autoCleanPlayer = patch.autoCleanPlayer;
       if (Array.isArray(patch.autoCleanExcluded)) {
         settings.autoCleanExcluded = cleanHostList(patch.autoCleanExcluded, MAX_EXCLUDED_SITES);
+      }
+      if (Array.isArray(patch.adblockAllowedSites)) {
+        settings.adblockAllowedSites = cleanHostList(patch.adblockAllowedSites, MAX_EXCLUDED_SITES);
+        pushAdblockStats();
       }
       if (Array.isArray(patch.blockedHosts)) {
         settings.blockedHosts = cleanHostList(patch.blockedHosts, MAX_BLOCKED_HOSTS);
@@ -3503,6 +3533,7 @@ async function runAudit() {
   const originalOut = settings.outputDir;
   settings.outputDir = auditDir;
   const savedBrowseHistory = readBrowseHistory().map((entry) => ({ ...entry }));
+  const savedAdblockAllowedSites = Array.isArray(settings.adblockAllowedSites) ? [...settings.adblockAllowedSites] : [];
 
   attachSniffer();
   createWindow();
@@ -4809,6 +4840,173 @@ async function runAudit() {
       try { if (browseHistoryServer && browseHistoryServer.closeAllConnections) browseHistoryServer.closeAllConnections(); } catch { /* ignore */ }
       try { if (browseHistoryServer) browseHistoryServer.close(); } catch { /* ignore */ }
     }
+
+    /* ---------- 10) Per-site ad blocking ---------- */
+    let siteAdblockServer = null;
+    try {
+      const http = require('node:http');
+      const antiPage = fs.readFileSync(path.join(APP_ROOT, 'test', 'anti-adblock.html'), 'utf8');
+      let siteAdblockPort = 0;
+      siteAdblockServer = http.createServer((req, res) => {
+        if (req.url === '/anti-adblock') {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+          res.end(antiPage);
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      siteAdblockPort = await new Promise((resolve) => {
+        siteAdblockServer.listen(0, '127.0.0.1', () => resolve(siteAdblockServer.address().port));
+      });
+      const siteAdblockUrl = `http://127.0.0.1:${siteAdblockPort}/anti-adblock`;
+      const otherSiteAdblockUrl = `http://localhost:${siteAdblockPort}/anti-adblock`;
+      const readSiteAdState = async () => JSON.parse(await guestWc().executeJavaScript(`JSON.stringify({
+        state: window.__auditAdState || '',
+        overlay: Boolean(document.querySelector('.adblock-cover')
+          && getComputedStyle(document.querySelector('.adblock-cover')).display !== 'none'),
+      })`));
+
+      await ui(`(() => {
+        for (const id of ['browse-history-modal', 'settings-modal', 'bookmarks-modal', 'history-modal', 'guide-modal']) {
+          const el = document.getElementById(id);
+          if (el) el.classList.add('hidden');
+        }
+        document.querySelectorAll('.toast.actionable').forEach((el) => el.remove());
+        return true;
+      })()`);
+      settings.adblock = true;
+      adblockState.enabled = true;
+      settings.adblockAllowedSites = [];
+      saveSettings();
+      pushAdblockStats();
+      await sleep(300);
+
+      await view(siteAdblockUrl);
+      let sitePrompt = null;
+      for (let i = 0; i < 40; i += 1) {
+        await sleep(400);
+        sitePrompt = await ui(`(() => {
+          const el = [...document.querySelectorAll('.toast.actionable')]
+            .find((node) => node.querySelector('.toast-action'));
+          return el ? { text: el.textContent, action: el.querySelector('.toast-action').textContent } : null;
+        })()`);
+        if (sitePrompt) break;
+      }
+      let sitePage = { state: '', overlay: false };
+      try { sitePage = await readSiteAdState(); } catch { /* ignore */ }
+      add('adblock.site-detect', Boolean(sitePrompt && sitePrompt.action === t('adblock.allowHere')
+        && sitePage.overlay === true && sitePage.state === 'error'),
+      { prompt: sitePrompt, page: sitePage });
+
+      if (sitePrompt) {
+        await ui(`(() => {
+          const want = ${JSON.stringify(t('adblock.allowHere'))};
+          const button = [...document.querySelectorAll('.toast.actionable .toast-action')]
+            .find((node) => node.textContent === want);
+          if (button) button.click();
+          return Boolean(button);
+        })()`);
+      }
+      let siteAllowedPage = { state: '', overlay: false };
+      for (let i = 0; i < 50; i += 1) {
+        await sleep(400);
+        if (!settings.adblockAllowedSites.includes('127.0.0.1')) continue;
+        try { siteAllowedPage = await readSiteAdState(); } catch { /* navigating */ }
+        if (siteAllowedPage.state === 'loaded') break;
+      }
+      let savedSiteSettings = {};
+      try { savedSiteSettings = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { /* ignore */ }
+      const siteAllowed = Array.isArray(settings.adblockAllowedSites) && settings.adblockAllowedSites.includes('127.0.0.1');
+      add('adblock.site-allow', siteAllowed && adblockState.enabled === true
+        && siteAllowedPage.state === 'loaded' && siteAllowedPage.overlay === false,
+      { allowed: settings.adblockAllowedSites, page: siteAllowedPage, globalEnabled: adblockState.enabled });
+      add('adblock.site-persist', Array.isArray(savedSiteSettings.adblockAllowedSites)
+        && savedSiteSettings.adblockAllowedSites.includes('127.0.0.1'), { allowed: savedSiteSettings.adblockAllowedSites });
+
+      await ui("document.getElementById('btn-settings').click(); true");
+      await sleep(900);
+      const siteSettingsUi = await ui(`(() => ({
+        boxHidden: document.getElementById('adblock-allowed').classList.contains('hidden'),
+        chips: [...document.querySelectorAll('#adblock-allowed-list .excluded-chip')].map((node) => node.textContent),
+        emptyHidden: document.getElementById('adblock-allowed-empty').classList.contains('hidden'),
+        buttonDisabled: document.getElementById('btn-allow-ads-site').disabled,
+        buttonText: document.getElementById('btn-allow-ads-site').textContent,
+      }))()`);
+      add('adblock.site-settings', siteSettingsUi.boxHidden === false
+        && siteSettingsUi.chips.some((label) => label.startsWith('127.0.0.1'))
+        && siteSettingsUi.emptyHidden === true && siteSettingsUi.buttonDisabled === true
+        && siteSettingsUi.buttonText === t('settings.adblockAllowedAlready'), siteSettingsUi);
+      await ui("document.getElementById('settings-done').click(); true");
+      await sleep(200);
+
+      await view(otherSiteAdblockUrl);
+      let otherSitePage = { state: '', overlay: false };
+      for (let i = 0; i < 40; i += 1) {
+        await sleep(400);
+        try { otherSitePage = await readSiteAdState(); } catch { /* navigating */ }
+        if (otherSitePage.state === 'error') break;
+      }
+      add('adblock.site-isolation', otherSitePage.state === 'error' && otherSitePage.overlay === true
+        && !settings.adblockAllowedSites.includes('localhost'),
+      { page: otherSitePage, allowed: settings.adblockAllowedSites });
+
+      await ui("document.querySelectorAll('.toast.actionable').forEach((el) => el.remove()); true");
+      await ui("document.getElementById('btn-settings').click(); true");
+      await sleep(900);
+      const settingsAddButton = await ui(`(() => ({
+        disabled: document.getElementById('btn-allow-ads-site').disabled,
+        text: document.getElementById('btn-allow-ads-site').textContent,
+      }))()`);
+      await ui("document.getElementById('btn-allow-ads-site').click(); true");
+      let localhostAllowedPage = { state: '', overlay: false };
+      for (let i = 0; i < 50; i += 1) {
+        await sleep(400);
+        if (!settings.adblockAllowedSites.includes('localhost')) continue;
+        try { localhostAllowedPage = await readSiteAdState(); } catch { /* navigating */ }
+        if (localhostAllowedPage.state === 'loaded') break;
+      }
+      add('adblock.site-settings-add', settingsAddButton.disabled === false
+        && settingsAddButton.text === t('settings.adblockAllowedAdd')
+        && settings.adblockAllowedSites.includes('localhost')
+        && localhostAllowedPage.state === 'loaded' && localhostAllowedPage.overlay === false,
+      { button: settingsAddButton, allowed: settings.adblockAllowedSites, page: localhostAllowedPage });
+
+      const beforeSiteRemove = await ui(`(() => ({
+        chips: [...document.querySelectorAll('#adblock-allowed-list .excluded-chip')].map((node) => node.textContent),
+      }))()`);
+      const removeSites = await ui(`(async () => {
+        const removeHost = async (host) => {
+          const chip = [...document.querySelectorAll('#adblock-allowed-list .excluded-chip')]
+            .find((node) => node.textContent.startsWith(host));
+          if (!chip) return false;
+          const button = chip.querySelector('.excluded-remove');
+          if (button) button.click();
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          return Boolean(button);
+        };
+        const first = await removeHost('127.0.0.1');
+        const second = await removeHost('localhost');
+        return { first, second };
+      })()`);
+      await sleep(1000);
+      const siteRemoveUi = await ui(`(() => ({
+        chips: [...document.querySelectorAll('#adblock-allowed-list .excluded-chip')].map((node) => node.textContent),
+        emptyHidden: document.getElementById('adblock-allowed-empty').classList.contains('hidden'),
+      }))()`);
+      add('adblock.site-remove', beforeSiteRemove.chips.length === 2
+        && removeSites.first === true && removeSites.second === true
+        && siteRemoveUi.chips.length === 0 && siteRemoveUi.emptyHidden === false
+        && settings.adblockAllowedSites.length === 0 && adblockState.enabled === true,
+      { before: beforeSiteRemove, after: siteRemoveUi, removed: removeSites, allowed: settings.adblockAllowedSites, globalEnabled: adblockState.enabled });
+      await ui("document.getElementById('settings-done').click(); true");
+      await sleep(200);
+    } catch (e) {
+      add('adblock.site-error', false, { error: String((e && e.message) || e) });
+    } finally {
+      try { if (siteAdblockServer && siteAdblockServer.closeAllConnections) siteAdblockServer.closeAllConnections(); } catch { /* ignore */ }
+      try { if (siteAdblockServer) siteAdblockServer.close(); } catch { /* ignore */ }
+    }
   } catch (e) {
     add('audit.crash', false, { error: String((e && e.stack) || e) });
   } finally {
@@ -4819,6 +5017,11 @@ async function runAudit() {
     } catch { /* ignore */ }
     try {
       writeBrowseHistory(savedBrowseHistory.map((entry) => ({ ...entry })));
+    } catch { /* ignore */ }
+    try {
+      settings.adblockAllowedSites = savedAdblockAllowedSites;
+      saveSettings();
+      pushAdblockStats();
     } catch { /* ignore */ }
   }
 

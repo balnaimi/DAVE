@@ -166,6 +166,14 @@
             <input id="adblock-toggle" type="checkbox" />
           </label>
 
+          <div id="adblock-allowed" class="excluded-box">
+            <span class="field-label" data-i18n="settings.adblockAllowed">Sites where ads and trackers are allowed</span>
+            <div id="adblock-allowed-list" class="excluded-list"></div>
+            <div id="adblock-allowed-empty" class="excluded-empty" data-i18n="settings.adblockAllowedNone">No allowed sites</div>
+            <p class="field-hint" data-i18n="settings.adblockAllowedHint">Some sites hide their content when they detect an ad blocker. DAVE turns off its ad and tracker blocking on these sites; pop-ups and redirects stay blocked.</p>
+            <button id="btn-allow-ads-site" class="btn" type="button" data-i18n="settings.adblockAllowedAdd">Allow ads on current site</button>
+          </div>
+
           <label class="field switch-field">
             <span data-i18n="settings.split">Auto-split recordings on track change (approximate)</span>
             <input id="split-rec" type="checkbox" />
@@ -340,6 +348,15 @@
               <li data-i18n="guide.protect2">If a blocked link is legitimate, press Open in the notification. The protection counter in the toolbar shows ads, pop-ups and redirects together.</li>
               <li data-i18n="guide.protect3">Sites that repeatedly try to open pop-ups, or redirect during playback, can be remembered and blocked later. Clear the list in Settings → Clear blocked sites.</li>
               <li data-i18n="guide.protect4">Ads built into the video stream itself are not removed, and human-verification pages remain manual.</li>
+            </ul>
+          </section>
+
+          <section class="guide-section">
+            <h3 data-i18n="guide.adsTitle">Sites that require ads</h3>
+            <ul class="guide-list">
+              <li data-i18n="guide.ads1">Some sites show a message and hide their content when they detect an ad blocker. DAVE notices this and offers to allow ads and trackers for that site only.</li>
+              <li data-i18n="guide.ads2">Choose Allow ads here from the notice, or use Settings. Ad blocking stays on for other sites, and pop-ups and redirects stay blocked.</li>
+              <li data-i18n="guide.ads3">To block ads and trackers there again, remove the site from Settings → Sites where ads and trackers are allowed.</li>
             </ul>
           </section>
 

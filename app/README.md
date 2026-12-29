@@ -35,6 +35,8 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
   Same-host audio files (interface sounds) are hidden when that succeeds.
 - Custom privileged scheme `bvmedia://` proxy for media (token-gated, cookie copying, three header profiles).
 - Ad blocking engine: `@ghostery/adblocker`; never blocks media URLs or verification infrastructure.
+  `settings.adblockAllowedSites` lists sites where ad blocking is skipped; pop-up and redirect
+  protection still applies. Anti-ad-blocker overlays trigger an "Allow ads here" notice.
 - Widevine CDM is initialized through Electron's `components` API before the window opens; a copy of the
   bundled CDM is installed as an offline fallback.
 - Downloads: bundled `yt-dlp` + `ffmpeg`; sequential names (`video01.mp4`), temp folders, progress events.
@@ -83,8 +85,9 @@ blocking, playback guard rules, the clean-watch label/controls, the in-app guide
 (HLS/direct/error), download pause/resume/persistence and automatic retry, HLS quality-variant dedupe,
 clean-player fullscreen, subtitle discovery and local subtitle loading, resume playback positions,
 update checking and verified update downloads, browser user-agent stability, browsing history
-recording/search/removal, proxy security, cookies, downloads UI, recording + split, download history,
-settings persistence, and language switching (including the toolbar button).
+recording/search/removal, per-site ad blocking exceptions and their notice, proxy security, cookies,
+downloads UI, recording + split, download history, settings persistence, and language switching
+(including the toolbar button).
 
 Update checks use GitHub's latest-release API. Set `DAVE_UPDATE_FEED` to a local URL to test against a
 mock release feed. Update files are written to the configured DAVE download folder, verified against the
@@ -130,6 +133,16 @@ the main window and the embedded page.
 
 The audit snapshots the existing history, runs its browsing-history checks, and
 restores the snapshot before exit so test pages do not remain in the list.
+
+## Per-site ad blocking
+
+`settings.adblockAllowedSites` holds registrable site keys. The webRequest ad filter skips requests
+whose top-level page site is in this list; pop-up and redirect guards are independent. When a page
+shows a visible overlay with an adblock-like marker (for example an anti-ad-blocker message), the
+renderer offers to allow ads for that site. Choosing the action saves the site, reloads the page, and
+leaves ad blocking enabled for other sites. The same list is managed in Settings. The audit covers
+detection, the action, persistence, settings management, the Settings add button, isolation from other
+sites, and removal.
 
 ## Browser identity
 

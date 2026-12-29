@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Anti-adblock audit page</title>
+  <style>
+    #adblock-cover {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 999;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0, 0, 0, .75);
+      color: #fff;
+      font-family: sans-serif;
+      font-size: 22px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Audit page content</h1>
+  <div id="adblock-cover" class="adblock-cover">Ad blocker detected</div>
+  <script>
+    window.__auditAdState = 'pending';
+    var cover = document.getElementById('adblock-cover');
+    var script = document.createElement('script');
+    script.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-xxxx&audit='
+      + Date.now() + '-' + Math.random();
+    script.onload = function () { window.__auditAdState = 'loaded'; };
+    script.onerror = function () {
+      window.__auditAdState = 'error';
+      cover.style.display = 'flex';
+    };
+    document.head.appendChild(script);
+  </script>
+</body>
+</html>

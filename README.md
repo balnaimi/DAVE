@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.7.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.8.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -30,7 +30,7 @@ clean built-in player without site scripts or overlays, and saves the media you 
 The player remembers where you stopped and supports subtitles; downloads can be paused and resumed,
 including after a restart.
 While a video is present it also blocks page pop-ups and off-site page redirects. It includes a recorder
-for audio that a page plays through an in-browser media pipeline, an ad blocker, bookmarks, browsing and
+for audio that a page plays through an in-browser media pipeline, an ad blocker with per-site exceptions, bookmarks, browsing and
 download history, and a built-in user guide. The only automatic network request is a GitHub release check, which
 can be turned off in Settings → Updates; it sends no account or usage data. Your media, settings,
 cookies, bookmarks, browsing history, download state, and watch positions stay on your computer: there is no
@@ -57,6 +57,7 @@ account, no telemetry, and no cloud service.
 | **Formats** | Save recordings as WebM/Opus, MP3 (320 kbps), M4A (AAC 256 kbps), or WAV. |
 | **Track splitting** | Optional approximate split when a playlist moves to the next item. |
 | **Ad blocking** | Bundled filter lists plus a playback guard for pop-ups and off-site redirects. Media and verification challenges are never blocked. |
+| **Site ad exceptions** | Some sites hide content when they detect an ad blocker. DAVE offers to allow ads and trackers for that site only; other sites stay protected and pop-ups and redirects stay blocked. |
 | **Privacy** | Everything is local: settings, bookmarks, cookies, history, download state, and watch positions stay in your profile. |
 | **Two languages** | English is the default. Switch to Arabic with one toolbar button; the in-app guide is bilingual. |
 | **User guide** | Built in English and Arabic, opened from the toolbar help button, the empty sidebar, or F1. |
@@ -129,13 +130,15 @@ Pinned runtime components (latest stable at release time):
    tracks, and choose **Format** (MP3 for players that require it).
 5. Press **Ctrl+H** or the clock button to open browsing history, search for a page, and click to return
    to it.
-6. Switch the interface language at any time with the **EN/AR** button in the toolbar.
+6. If a site hides its content behind a message about ad blocking, choose **Allow ads here** to allow
+   ads and trackers for that site only. Manage the list in Settings.
+7. Switch the interface language at any time with the **EN/AR** button in the toolbar.
 
 ### User guide
 
 Open the built-in guide with the **?** button in the toolbar, the button in the empty sidebar, or **F1**.
-It covers quick start, clean viewing, protection, browsing history, downloads, recording, bookmarks,
-player shortcuts and troubleshooting.
+It covers quick start, clean viewing, protection, site ad exceptions, browsing history, downloads,
+recording, bookmarks, player shortcuts and troubleshooting.
 
 <p align="center">
   <img src="docs/assets/guide.png" width="900" alt="DAVE in-app user guide" />
@@ -157,6 +160,19 @@ player shortcuts and troubleshooting.
   load a local `.srt` or `.vtt` file. The menu can also turn subtitles off.
 - When you reopen the same video, the clean player offers **Resume** or **Start over**. The saved
   position is cleared when the video ends.
+
+### Sites that hide content behind ad blocking
+
+<img src="docs/assets/site-ads.png" width="900" alt="DAVE showing an anti-ad-blocker notice with an Allow ads here action on a local demo page" />
+
+- Some sites check for an ad blocker and hide their content behind a message. DAVE detects these
+  anti-ad-blocker overlays and shows a notice with **Allow ads here**.
+- Choosing it turns off ad and tracker blocking for that site only and reloads the page. Ad blocking
+  stays on everywhere else, and page pop-ups and off-site redirects are still blocked.
+- The site is saved in Settings → **Sites where ads and trackers are allowed**. Remove it from that list to
+  block ads and trackers there again.
+- The site is asking you to allow its ads. If you would rather keep ads blocked, leave the site out of
+  the list; the site's content may stay unavailable.
 
 ### Browsing history
 

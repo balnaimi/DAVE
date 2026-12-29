@@ -127,6 +127,8 @@ html.video-fullscreen #sidebar { display: none; }
 .chip.shield.active b { background: rgba(52, 211, 153, .85); color: #052e22; }
 .chip.shield.off { opacity: .55; }
 .chip.shield.off b { background: #2a3547; color: #94a3b8; }
+.chip.shield.site-allowed { border-color: rgba(251, 191, 36, .42); color: #fde9b5; background: rgba(251, 191, 36, .08); }
+.chip.shield.site-allowed b { background: rgba(251, 191, 36, .82); color: #3b2600; }
 .chip.record b, .chip.split b { background: transparent; min-width: 0; padding: 0; color: inherit; font-size: 12.5px; }
 .chip.record:hover { color: #fb7185; border-color: rgba(251, 113, 133, .4); }
 .chip.record.recording { color: #fff; background: rgba(239, 68, 68, .18); border-color: rgba(239, 68, 68, .6); box-shadow: 0 0 0 3px rgba(239, 68, 68, .08); }

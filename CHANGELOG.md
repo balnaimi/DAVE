@@ -4,6 +4,23 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.8.0] — 2026-12-29
+
+### Features
+- Added per-site ad-blocking exceptions. Some sites hide their content when they detect an ad
+  blocker; DAVE now detects those anti-ad-blocker overlays and offers **Allow ads here** for the
+  current site only, then reloads it. The site's ads and trackers can then load; the notice and
+  Settings state this. Ad blocking stays on elsewhere, and pop-up and redirect protection remains
+  active.
+- Added Settings → **Sites where ads and trackers are allowed**, with buttons to allow the current
+  site and remove exceptions. The list persists in `settings.adblockAllowedSites`.
+- The toolbar protection chip now shows when ads are allowed on the current site.
+- Updated the user guide, README, website, and developer notes with the new options.
+- The audit suite now covers the anti-ad-blocker notice, one-click allowing, persistence, settings
+  management, the Settings add button, isolation from other sites, and removal.
+
+---
+
 ## [5.7.0] — 2026-12-29
 
 ### Features
