@@ -38,6 +38,7 @@
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h4"/><path d="M9 13h6"/><path d="M9 17h6"/></symbol>
     <symbol id="i-audio" viewBox="0 0 24 24"><path d="M4 14v-4"/><path d="M8 18V6"/><path d="M12 16V8"/><path d="M16 19V5"/><path d="M20 14v-4"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.2a2.6 2.6 0 1 1 4.6 1.7c-.7.7-1.7 1.2-2.2 2"/><path d="M12 17h.01"/></symbol>
   </svg>
 
   <div id="app">
@@ -75,6 +76,7 @@
         </select>
         <button id="btn-streams" class="chip" type="button" data-i18n-title="links.title"><svg class="ic"><use href="#i-list"/></svg><span data-i18n="links.button">Links</span><b id="stream-count">0</b></button>
         <button id="btn-language" class="chip lang" type="button" data-i18n-title="language.switchToAr"><svg class="ic"><use href="#i-globe"/></svg><b id="lang-code">EN</b></button>
+        <button id="btn-help" class="icon-btn" type="button" data-i18n-title="guide.button" data-i18n-aria="guide.button"><svg class="ic"><use href="#i-help"/></svg></button>
         <button id="btn-folder" class="icon-btn" type="button" data-i18n-title="folder.title" data-i18n-aria="folder.title"><svg class="ic"><use href="#i-folder"/></svg></button>
         <button id="btn-settings" class="icon-btn" type="button" data-i18n-title="settings.title" data-i18n-aria="settings.title"><svg class="ic"><use href="#i-settings"/></svg></button>
       </div>
@@ -103,6 +105,7 @@
             <li data-i18n="sidebar.tip2">Nothing showing? Reload the page and play the video again.</li>
             <li data-i18n="sidebar.tip3">DRM-encrypted video is not supported by the app.</li>
           </ul>
+          <button id="empty-guide" class="btn empty-guide" type="button"><svg class="ic" aria-hidden="true"><use href="#i-help"/></svg><span data-i18n="guide.open">Open user guide</span></button>
         </div>
 
         <button id="past-toggle" class="past-toggle hidden" type="button">
@@ -253,6 +256,87 @@
         <div id="bm-list" class="bm-list"></div>
         <div class="modal-foot">
           <button id="bm-done" class="btn" type="button" data-i18n="bookmarks.done">Done</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="guide-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="guide-title">
+      <div class="modal-card guide">
+        <div class="modal-head">
+          <h2 id="guide-title" data-i18n="guide.title">User guide</h2>
+          <button id="guide-close" class="icon-btn small" type="button" data-i18n-aria="common.close"><svg class="ic"><use href="#i-close"/></svg></button>
+        </div>
+        <div class="guide-body">
+          <p class="guide-intro" data-i18n="guide.intro">DAVE finds media links while you browse. Watch a detected video in the built-in clean player, or download it for later. Use DAVE only with content you are allowed to access or save.</p>
+
+          <section class="guide-section">
+            <h3 data-i18n="guide.quickTitle">Quick start</h3>
+            <ol class="guide-steps">
+              <li data-i18n="guide.step1">Open a website in the built-in browser and start playing the video.</li>
+              <li data-i18n="guide.step2">Wait a few seconds. A video card appears in the Video links sidebar.</li>
+              <li data-i18n="guide.step3">Press Watch clean to watch without site overlays, or Download to save a copy. The ready notification also has a Watch clean button.</li>
+            </ol>
+            <p class="guide-note" data-i18n="guide.note">Watching does not create a file: the clean player plays the detected stream directly.</p>
+          </section>
+
+          <section class="guide-section">
+            <h3 data-i18n="guide.cleanTitle">Clean viewing</h3>
+            <ul class="guide-list">
+              <li data-i18n="guide.clean1">Watch clean opens the detected video in the clean player, away from the site's scripts and overlays. No file is downloaded.</li>
+              <li data-i18n="guide.clean2">Use the player's normal controls to play, seek, change volume or go fullscreen.</li>
+              <li data-i18n="guide.clean3">In Settings, turn on Open videos in the clean player automatically to switch when a video is detected. Add sites to Sites that never auto-open if you prefer their own player.</li>
+            </ul>
+          </section>
+
+          <section class="guide-section">
+            <h3 data-i18n="guide.protectTitle">Protection while watching</h3>
+            <ul class="guide-list">
+              <li data-i18n="guide.protect1">While a video is present, DAVE blocks page pop-ups and stops the page from navigating or redirecting to other websites. DAVE’s own buttons, address bar and back/forward controls still work.</li>
+              <li data-i18n="guide.protect2">If a blocked link is legitimate, press Open in the notification. The protection counter in the toolbar shows ads, pop-ups and redirects together.</li>
+              <li data-i18n="guide.protect3">Sites that repeatedly try to open pop-ups, or redirect during playback, can be remembered and blocked later. Clear the list in Settings → Clear blocked sites.</li>
+              <li data-i18n="guide.protect4">Ads built into the video stream itself are not removed, and human-verification pages remain manual.</li>
+            </ul>
+          </section>
+
+          <section class="guide-section">
+            <h3 data-i18n="guide.saveTitle">Download, record and bookmarks</h3>
+            <ul class="guide-list">
+              <li data-i18n="guide.save1">Use the quality menu on a card to choose a format, then press Download. Progress appears in the Downloads list at the bottom of the sidebar; past downloads are in Settings → Download history.</li>
+              <li data-i18n="guide.save2">If a page hides its video, a VIDEO card with the available extracted qualities appears automatically.</li>
+              <li data-i18n="guide.save3">For audio that only plays inside the page, start playback and press Record. Use Split to mark separate tracks and Format to choose WebM, MP3, M4A or WAV for the saved file.</li>
+              <li data-i18n="guide.save4">Add the current page to bookmarks with the star button in the address bar.</li>
+              <li data-i18n="guide.save5">Some DRM-protected videos cannot be opened in the clean player or downloaded. Try the site's own player, or use Record for audio.</li>
+            </ul>
+          </section>
+
+          <section class="guide-section">
+            <h3 data-i18n="guide.keysTitle">Keyboard shortcuts</h3>
+            <table class="guide-keys">
+              <tbody>
+                <tr><td><kbd data-i18n="guide.keySpace">Space</kbd></td><td data-i18n="guide.keyPlayPause">Play or pause (clean player)</td></tr>
+                <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td data-i18n="guide.keySeek">Seek (clean player)</td></tr>
+                <tr><td><kbd>F</kbd></td><td data-i18n="guide.keyFullscreen">Fullscreen (clean player)</td></tr>
+                <tr><td><kbd>M</kbd></td><td data-i18n="guide.keyMute">Mute (clean player)</td></tr>
+                <tr><td><kbd>F1</kbd></td><td data-i18n="guide.keyGuide">Open or close this guide</td></tr>
+                <tr><td><kbd>Esc</kbd></td><td data-i18n="guide.keyEscape">Close dialogs</td></tr>
+              </tbody>
+            </table>
+          </section>
+
+          <section class="guide-section">
+            <h3 data-i18n="guide.troubleTitle">If something does not work</h3>
+            <ul class="guide-list">
+              <li data-i18n="guide.trouble1">No video card? Start the video, wait a few seconds, then reload the page and try again.</li>
+              <li data-i18n="guide.trouble2">Clean player failed? Try another quality, reload the page, or use Download. Some protected videos are not supported.</li>
+              <li data-i18n="guide.trouble3">A pop-up was blocked? Press Open in the notification if it was intentional. You can also type the address in the address bar.</li>
+              <li data-i18n="guide.trouble4">Change the interface language with the EN/AR button in the toolbar.</li>
+            </ul>
+          </section>
+
+          <p class="guide-footnote" data-i18n="guide.footnote">Press F1 or click the ? button in the toolbar to open this guide at any time.</p>
+        </div>
+        <div class="modal-foot guide-foot">
+          <button id="guide-done" class="btn primary" type="button" data-i18n="common.close">Close</button>
         </div>
       </div>
     </div>

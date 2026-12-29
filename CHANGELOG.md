@@ -4,6 +4,21 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.4.0] — 2026-12-29
+
+### Features
+- Added a bilingual in-app user guide in English and Arabic. It opens from a new toolbar help button, the
+  empty Video links sidebar, or the F1 key. It covers quick start, clean viewing, protection while
+  watching, downloads, recording, bookmarks, player shortcuts, and troubleshooting.
+- F1 toggles the guide even while a web page has keyboard focus. Escape closes the guide along with the
+  other dialogs.
+- The start page shortcut hint now points to F1 for the guide.
+
+### Fixes
+- Escape now also closes the bookmarks dialog.
+
+---
+
 ## [5.3.0] — 2026-12-29
 
 ### Features

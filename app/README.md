@@ -53,6 +53,9 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
 - `i18n.js` — `t(key, vars)`, `DAVE_SET_LANG(lang)`, static DOM translator (`data-i18n*`), language event.
 - `start.html` and `player.html` include the same locale files; the renderer injects the current language into the webview.
 - The toolbar language button toggles `settings.lang` immediately.
+- The built-in user guide is a bilingual, scrollable modal. It opens from the toolbar help button, the
+  empty Video links sidebar, or F1. F1 is intercepted in every webContents `before-input-event`, so it also
+  works while the embedded page has keyboard focus.
 - Design tokens are CSS variables in `styles.css`; icons use `<svg class="ic"><use href="#i-..."/></svg>`.
 - RTL support uses logical CSS properties (`padding-inline`, `border-inline-end`, ...).
 
@@ -76,9 +79,9 @@ npm ci
 ```
 
 `--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, pop-up
-blocking, playback guard rules, the clean-watch label/controls, the player (HLS/direct/error), proxy security,
-cookies, downloads UI, recording + split, history, settings persistence, and language switching
-(including the toolbar button).
+blocking, playback guard rules, the clean-watch label/controls, the in-app guide and its translations, the player
+(HLS/direct/error), proxy security, cookies, downloads UI, recording + split, history, settings persistence,
+and language switching (including the toolbar button).
 
 ## Versioning
 

@@ -1558,6 +1558,11 @@ function playerUrlFor(srcUrl, refUrl) {
 function attachEditing(contents) {
   // Copy/paste shortcuts work even without a menu bar
   contents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown' && !input.isAutoRepeat && String(input.key || '').toUpperCase() === 'F1') {
+      event.preventDefault();
+      mainWindow?.webContents.send('guide:toggle');
+      return;
+    }
     if (!(input.control || input.meta) || input.type !== 'keyDown') return;
     const key = String(input.key || '').toLowerCase();
     if (key === 'c') { contents.copy(); event.preventDefault(); }
@@ -2138,6 +2143,13 @@ async function runScreenshot(outPath) {
     } catch { /* ignore */ }
   }
 
+  if (process.argv.includes('--shot-guide')) {
+    try {
+      await mainWindow.webContents.executeJavaScript("document.getElementById('btn-help').click(); true");
+      await new Promise((r) => setTimeout(r, 1200));
+    } catch { /* ignore */ }
+  }
+
   if (shotPlayer) {
     // Player screenshot: pause the video briefly so the title bar shows
     try {
@@ -2475,7 +2487,7 @@ async function runAudit() {
     add('ui.title-version', String(title).includes(app.getVersion()), { title });
 
     const apiKeys = await ui('Object.keys(window.blobVideo || {})');
-    const need = ['getStreams', 'getFormats', 'download', 'cancelDownload', 'history', 'getSettings', 'playerToken', 'onStreamFound', 'onDownloadEvent', 'onAdblockStats', 'allowNavigation', 'onProtectionBlocked', 'siteKey'];
+    const need = ['getStreams', 'getFormats', 'download', 'cancelDownload', 'history', 'getSettings', 'playerToken', 'onStreamFound', 'onDownloadEvent', 'onAdblockStats', 'allowNavigation', 'onProtectionBlocked', 'siteKey', 'onGuideToggle'];
     add('ui.preload-api', need.every((k) => apiKeys.includes(k)), { count: apiKeys.length });
     const cleanControls = await ui(`Boolean(document.querySelector('#auto-clean')
       && document.querySelector('#auto-clean-exceptions')
@@ -2485,6 +2497,23 @@ async function runAudit() {
     add('ui.clean-controls', cleanControls);
     const siteKeyProbe = await ui("window.blobVideo.siteKey('https://www.news.foo.co.uk/a')");
     add('ui.site-key', siteKeyProbe === 'foo.co.uk', { siteKey: siteKeyProbe });
+    const guideProbe = await ui(`(async () => {
+      const btn = document.getElementById('btn-help');
+      if (!btn) return { exists: false };
+      const emptyBtn = Boolean(document.getElementById('empty-guide'));
+      btn.click();
+      await new Promise((r) => setTimeout(r, 300));
+      const modal = document.getElementById('guide-modal');
+      const open = Boolean(modal && !modal.classList.contains('hidden'));
+      const heading = modal ? modal.querySelector('h2').textContent.trim() : '';
+      const sections = modal ? modal.querySelectorAll('.guide-section').length : 0;
+      const close = document.getElementById('guide-done');
+      if (close) close.click();
+      await new Promise((r) => setTimeout(r, 250));
+      return { exists: true, emptyBtn, open, heading, sections, closed: Boolean(modal && modal.classList.contains('hidden')) };
+    })()`);
+    add('ui.guide', guideProbe.exists === true && guideProbe.emptyBtn === true && guideProbe.open === true
+      && guideProbe.closed === true && guideProbe.sections >= 5 && guideProbe.heading.length > 0, guideProbe);
 
     /* ---------- 3) Sniffing ---------- */
     await view('file://' + path.join(APP_ROOT, 'test', 'selftest.html'));
@@ -2847,6 +2876,7 @@ async function runAudit() {
       dir: document.documentElement.dir,
       lang: document.documentElement.lang,
       label: document.querySelector('[data-i18n="record.button"]').textContent,
+      guide: document.getElementById('guide-title').textContent,
       version: document.getElementById('brand-version').textContent,
     })`);
     let startLabel = '';
@@ -2857,6 +2887,7 @@ async function runAudit() {
     await sleep(500);
     add('ui.language', langUi.dir === 'rtl' && langUi.lang === 'ar'
       && langUi.label === LOCALES.ar['record.button']
+      && langUi.guide === LOCALES.ar['guide.title']
       && startLabel === LOCALES.ar['start.search']
       && langCode === 'AR'
       && String(langUi.version).startsWith('v' + app.getVersion()), { ...langUi, startLabel, langCode });

@@ -70,5 +70,6 @@ contextBridge.exposeInMainWorld('blobVideo', {
   onSnifferStats: (cb) => on('sniffer:stats', cb),
   onDownloadEvent: (cb) => on('download:event', cb),
   onNavOpen: (cb) => on('nav:open', cb),
+  onGuideToggle: (cb) => on('guide:toggle', cb),
   onGuestCrashed: (cb) => on('guest:crashed', cb),
 });

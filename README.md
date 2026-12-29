@@ -10,7 +10,7 @@ A lightweight, desktop-only browser for capturing, playing, and saving media you
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.3.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.4.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -27,9 +27,9 @@ A lightweight, desktop-only browser for capturing, playing, and saving media you
 DAVE is a personal browser for Linux. It looks for media links while you browse, lets you play them in a
 clean built-in player without site scripts or overlays, and saves the media you are allowed to keep.
 While a video is present it also blocks page pop-ups and off-site page redirects. It includes a recorder
-for audio that a page plays through an in-browser media pipeline, an ad blocker, bookmarks, and download
-history. Everything runs locally on your computer: there is no account, no telemetry, and no cloud
-service.
+for audio that a page plays through an in-browser media pipeline, an ad blocker, bookmarks, download
+history, and a built-in user guide. Everything runs locally on your computer: there is no account, no
+telemetry, and no cloud service.
 
 > DAVE is designed for media you own or are otherwise permitted to save. Respect copyright, the
 > terms of the sites you use, and applicable law. The project does not host, index, or provide any media.
@@ -49,7 +49,8 @@ service.
 | **Track splitting** | Optional approximate split when a playlist moves to the next item. |
 | **Ad blocking** | Bundled filter lists plus a playback guard for pop-ups and off-site redirects. Media and verification challenges are never blocked. |
 | **Privacy** | Everything is local: settings, bookmarks, cookies, and history stay in your profile. |
-| **Two languages** | English is the default. Switch to Arabic with one toolbar button. |
+| **Two languages** | English is the default. Switch to Arabic with one toolbar button; the in-app guide is bilingual. |
+| **User guide** | Built in English and Arabic, opened from the toolbar help button, the empty sidebar, or F1. |
 | **Desktop only** | Linux x86_64 (Electron). No mobile app, no web app, fixed desktop layout. |
 
 ## Install
@@ -118,6 +119,16 @@ Pinned runtime components (latest stable at release time):
    tracks, and choose **Format** (MP3 for players that require it).
 5. Switch the interface language at any time with the **EN/AR** button in the toolbar.
 
+### User guide
+
+Open the built-in guide with the **?** button in the toolbar, the button in the empty sidebar, or **F1**.
+It covers quick start, clean viewing, protection, downloads, recording, bookmarks, player shortcuts and
+troubleshooting.
+
+<p align="center">
+  <img src="docs/assets/guide.png" width="900" alt="DAVE in-app user guide" />
+</p>
+
 ### Clean viewing
 
 - **Watch clean** opens the current video in the built-in player, away from the site's scripts and overlays.
@@ -134,7 +145,7 @@ Pinned runtime components (latest stable at release time):
 ### Keyboard shortcuts
 
 `Ctrl+L` address bar · `Ctrl+R` reload · `Ctrl+Shift+R` hard reload · `Ctrl+D` bookmark ·
-`Ctrl+Shift+Delete` clear cache · `Esc` close dialogs.
+`Ctrl+Shift+Delete` clear cache · `F1` user guide · `Esc` close dialogs.
 
 ## Languages
 

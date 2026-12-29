@@ -76,6 +76,7 @@ const toastWrap = $('toast-wrap');
 
 const settingsModal = $('settings-modal');
 const historyModal = $('history-modal');
+const guideModal = $('guide-modal');
 
 /* ------------------------------- Helpers ------------------------------- */
 
@@ -1889,6 +1890,38 @@ $('history-open-folder').addEventListener('click', () => {
   historyModal.classList.add('hidden');
 });
 
+/* ------------------------------- User guide ------------------------------- */
+
+let guideReturnFocus = null;
+
+function openGuide() {
+  if (!guideModal) return;
+  guideReturnFocus = document.activeElement;
+  guideModal.classList.remove('hidden');
+  const body = guideModal.querySelector('.guide-body');
+  if (body) body.scrollTop = 0;
+  const close = $('guide-close');
+  if (close) close.focus();
+}
+
+function closeGuide() {
+  if (!guideModal) return;
+  guideModal.classList.add('hidden');
+  if (guideReturnFocus && guideReturnFocus.isConnected) guideReturnFocus.focus();
+  guideReturnFocus = null;
+}
+
+function toggleGuide() {
+  if (guideModal && !guideModal.classList.contains('hidden')) closeGuide();
+  else openGuide();
+}
+
+$('btn-help').addEventListener('click', openGuide);
+$('empty-guide').addEventListener('click', openGuide);
+$('guide-close').addEventListener('click', closeGuide);
+$('guide-done').addEventListener('click', closeGuide);
+api.onGuideToggle(toggleGuide);
+
 /* ------------------------------- Global events ------------------------------- */
 
 api.onNavOpen((url) => navigate(url));
@@ -1916,6 +1949,8 @@ document.addEventListener('keydown', (e) => {
     closeDrawer();
     closeSettings();
     historyModal.classList.add('hidden');
+    $('bookmarks-modal').classList.add('hidden');
+    closeGuide();
   }
 });
 
