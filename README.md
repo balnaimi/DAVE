@@ -6,7 +6,8 @@
 
 **Download And View Easily** · *Download Audio Video Everywhere*
 
-A lightweight, desktop-only browser for capturing, playing, and saving media you are authorized to access.
+A lightweight, desktop-only browser for personal use and learning, designed to capture, play, and save
+media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
@@ -31,8 +32,9 @@ for audio that a page plays through an in-browser media pipeline, an ad blocker,
 history, and a built-in user guide. Everything runs locally on your computer: there is no account, no
 telemetry, and no cloud service.
 
-> DAVE is designed for media you own or are otherwise permitted to save. Respect copyright, the
-> terms of the sites you use, and applicable law. The project does not host, index, or provide any media.
+> **DAVE is intended for personal use and learning.** Use it only with media you own or are otherwise
+> permitted to save. Respect copyright, the terms of the sites you use, and applicable law. The project
+> does not host, index, or provide any media.
 
 ## Highlights
 
