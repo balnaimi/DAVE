@@ -15,7 +15,12 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
 ## Main process (`src/main.js`)
 
 - Single window; `<webview>` using partition `persist:blob-video`.
-- Link detection via `session.webRequest`; deduped stream records; HLS master variants hidden.
+- Link detection via `session.webRequest`; deduped stream records; HLS master variants hidden. Streams
+  keep the initiating frame URL; cards show that host when it differs from the page host, and the player,
+  format lookup and download use it as the Referer.
+- HLS playlist URLs are compared after dropping ephemeral auth query parameters, scoped per page, so
+  token-refreshed playlists and their child variants collapse into one card. Playlist inspection tries
+  referer/origin/bare profiles with browsing cookies.
 - Page-level fallback: when a guest page has a `<video>` element and no directly usable video request
   was sniffed, yt-dlp extracts formats from the page URL and a synthetic `page` stream card is added.
   Same-host audio files (interface sounds) are hidden when that succeeds.

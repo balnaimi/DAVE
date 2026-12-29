@@ -505,7 +505,7 @@ function openPlayer(stream) {
   const url = new URL('player.html', location.href);
   url.searchParams.set('src', stream.url);
   url.searchParams.set('type', stream.kind);
-  url.searchParams.set('ref', stream.pageUrl || view.getURL() || '');
+  url.searchParams.set('ref', stream.frameUrl || stream.pageUrl || view.getURL() || '');
   url.searchParams.set('title', (() => { try { return view.getTitle() || ''; } catch { return ''; } })());
   url.searchParams.set('t', playerToken);
   view.loadURL(url.href).catch(() => toast(t('card.playerOpenFailed'), 'err'));
@@ -560,7 +560,13 @@ function makeCard(stream) {
 
   const host = document.createElement('span');
   host.className = 'card-host';
-  if (stream.host) host.textContent = stream.host; else i18nText(host, 'card.hostFallback');
+  const hostText = stream.hostLabel || stream.host;
+  if (hostText) {
+    host.textContent = hostText;
+    host.title = stream.host || '';
+  } else {
+    i18nText(host, 'card.hostFallback');
+  }
 
   const variants = document.createElement('span');
   variants.className = 'card-variants';
@@ -615,6 +621,7 @@ function makeCard(stream) {
       url: stream.url,
       formatId: quality.value || undefined,
       pageUrl: stream.pageUrl || view.getURL(),
+      referer: stream.frameUrl || stream.pageUrl || '',
       title: (() => { try { return view.getTitle(); } catch { return ''; } })(),
       kind: stream.kind,
     });
@@ -685,7 +692,7 @@ function pumpFormats() {
     if (!stream) continue;
     activeFormatJobs += 1;
     selectLoading(job.select);
-    api.getFormats({ url: stream.url, pageUrl: stream.pageUrl })
+    api.getFormats({ url: stream.url, pageUrl: stream.pageUrl, referer: stream.frameUrl || stream.pageUrl })
       .then((res) => {
         fillFormats(job.select, res && res.ok ? (res.data.formats || []) : []);
       })
@@ -787,11 +794,12 @@ api.onStreamUpdate(({ id, variants, hiddenIds }) => {
   updateCounters();
 });
 
-api.onQuickDownload(async ({ url, pageUrl }) => {
+api.onQuickDownload(async ({ url, pageUrl, referer }) => {
   if (!url) return;
   const res = await api.download({
     url,
     pageUrl: pageUrl || (() => { try { return view.getURL(); } catch { return ''; } })(),
+    referer: referer || pageUrl || '',
     title: (() => { try { return view.getTitle(); } catch { return ''; } })(),
     kind: /\.m3u8(\?|#|$)/i.test(url) ? 'hls' : 'file',
   });

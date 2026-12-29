@@ -71,6 +71,8 @@ const FILTERS_DIR = app.isPackaged
 const streams = new Map();      // id -> stream
 const MAX_STREAMS = 80;         // list cap so it does not grow while browsing
 const variantIndex = new Map();  // quality variant URL -> master id
+const hlsByKey = new Map();      // page-scoped normalised HLS URL -> stream id
+const hlsVariantKey = new Map(); // page-scoped normalised HLS variant URL -> master id
 const pageArchive = new Map();    // page -> discovered links (not cleared by Clear list)
 const downloads = new Map();    // id -> job
 const stats = { segments: 0, pages: 0 };
@@ -87,6 +89,19 @@ const PAGE_EXTRACT_POLL_MS = 2000;
 const PAGE_EXTRACT_MAX_POLLS = 8;
 const PAGE_EXTRACT_CACHE_MS = 2 * 60 * 1000;
 const MEDIA_PAGE_RE = /\.(?:m3u8|mpd|mp4|m4v|webm|mov|mkv|mp3|m4a|ogg|flac|opus|aac|ts|m4s)(?:$|[?#])/i;
+
+// Query parameters that only carry per-request signatures, timestamps or
+// session data. They are ignored when comparing HLS playlist URLs so a token
+// refresh does not create a second card for the same stream.
+const HLS_TOKEN_PARAMS = new Set([
+  't', 's', 'e', 'f', 'srv', 'i', 'sp', 'p1', 'p2', 'v', 'asn',
+  'token', 'expires', 'expires_in', 'expire', 'exp', 'sig', 'signature',
+  'key', 'hash', 'auth', 'auth_key', 'md5', 'md5sig', 'st', 'et', 'hdnts',
+  'hdnea', 'ws', 'wst', 'tk', 'ts', 'time', 'timestamp', 'n', 'lsig',
+  'sparams', 'fexp', 'ei', 'requiressl', 'mh', 'mm', 'mn', 'ms', 'mt', 'mv',
+  'mvi', 'pl', 'rms', 'c', 'cps', 'met', 'xpc', 'fvip', 'epbp', 'keepalive',
+  'rqh', 'lsparams', 'lsp', 'pot',
+]);
 
 let mainWindow = null;
 let settings = { outputDir: '', quality: 'best', autoSniff: true, adblock: true, lang: 'en' };
@@ -255,6 +270,56 @@ function safeHost(url) {
   try { return new URL(url).host.replace(/^www\./, ''); } catch { return ''; }
 }
 
+/** URL of the frame that initiated a request (falls back to the request referrer) */
+function requestFrameUrl(details) {
+  const candidates = [];
+  try {
+    if (details.frame && details.frame.url) candidates.push(details.frame.url);
+  } catch { /* frame may be gone */ }
+  if (details.referrer) candidates.push(String(details.referrer));
+  return candidates.find((u) => /^https?:\/\//i.test(u)) || '';
+}
+
+/** Page-scoped comparison key for HLS playlists, ignoring auth-only query params */
+function hlsStreamKey(url) {
+  try {
+    const u = new URL(url);
+    for (const key of [...u.searchParams.keys()]) {
+      if (HLS_TOKEN_PARAMS.has(key.toLowerCase())) u.searchParams.delete(key);
+    }
+    u.hash = '';
+    u.searchParams.sort();
+    return `${u.protocol}//${u.host}${u.pathname}${u.search}`;
+  } catch { return String(url || ''); }
+}
+
+function hlsMapKey(pageUrl, url) {
+  return `${pageUrl || ''}\n${hlsStreamKey(url)}`;
+}
+
+/** Removes all HLS bookkeeping that points at a stream */
+function forgetStreamKeys(id) {
+  const item = streams.get(id);
+  for (const [childUrl, masterId] of [...variantIndex.entries()]) {
+    if (masterId === id) variantIndex.delete(childUrl);
+  }
+  for (const [key, masterId] of [...hlsVariantKey.entries()]) {
+    if (masterId === id) hlsVariantKey.delete(key);
+  }
+  for (const [key, streamId] of [...hlsByKey.entries()]) {
+    if (streamId === id) hlsByKey.delete(key);
+  }
+  if (item && item.kind === 'hls') variantIndex.delete(item.url);
+}
+
+function rememberHlsStream(item) {
+  if (!item || item.kind !== 'hls') return;
+  const mapKey = hlsMapKey(item.pageUrl, item.url);
+  const current = hlsByKey.get(mapKey);
+  if (!current || !streams.has(current)) hlsByKey.set(mapKey, item.id);
+  if (item.hidden && item.parentId) hlsVariantKey.set(mapKey, item.parentId);
+}
+
 function classify(details) {
   const url = details.url || '';
   if (!/^https?:/i.test(url)) return null;
@@ -291,21 +356,46 @@ function addStream(details) {
   const known = streams.get(id);
   if (known) {
     known.at = Date.now();          // re-detected: refresh ordering
-    known.pageUrl = pageUrlOf(details) || known.pageUrl;
+    known.pageUrl = pageInfoOf(details).url || known.pageUrl;
     mainWindow?.webContents.send('stream:seen', id);
     return;
   }
 
   const size = Number(headerOf(details.responseHeaders, 'content-length')) || 0;
   const page = pageInfoOf(details);
-  const masterId = variantIndex.get(url);
+  const frameUrl = requestFrameUrl(details);
+  const host = safeHost(url);
+  const sourceHost = safeHost(frameUrl);
+  const pageHost = safeHost(page.url);
+  const hostLabel = sourceHost && pageHost && sourceHost !== pageHost ? sourceHost : '';
+
+  if (info.kind === 'hls') {
+    const mapKey = hlsMapKey(page.url, url);
+    const priorId = hlsByKey.get(mapKey);
+    if (priorId && streams.has(priorId)) {
+      // Same playlist with refreshed auth parameters: keep the existing card.
+      const prior = streams.get(priorId);
+      if (!prior.hidden) {
+        prior.at = Date.now();
+        mainWindow?.webContents.send('stream:seen', priorId);
+      }
+      return;
+    }
+    if (priorId) hlsByKey.delete(mapKey);
+  }
+
+  const exactMaster = variantIndex.get(url);
+  const normalizedMaster = info.kind === 'hls' ? hlsVariantKey.get(hlsMapKey(page.url, url)) : '';
+  const masterId = [exactMaster, normalizedMaster].find((mid) => mid && streams.has(mid)) || '';
   const item = {
     id,
     url,
     kind: info.kind,
     contentType: info.ct,
     size,
-    host: safeHost(url),
+    host,
+    hostLabel,
+    frameUrl,
     pageUrl: page.url,
     pageTitle: page.title,
     at: Date.now(),
@@ -327,9 +417,17 @@ function addStream(details) {
   }
 
   streams.set(id, item);
+  if (item.kind === 'hls') {
+    const mapKey = hlsMapKey(item.pageUrl, item.url);
+    hlsByKey.set(mapKey, id);
+    if (item.hidden && item.parentId) hlsVariantKey.set(mapKey, item.parentId);
+  }
   if (streams.size > MAX_STREAMS) {
     const oldest = [...streams.values()].sort((a, b) => a.at - b.at)[0];
-    if (oldest && oldest.id !== id) streams.delete(oldest.id);
+    if (oldest && oldest.id !== id) {
+      forgetStreamKeys(oldest.id);
+      streams.delete(oldest.id);
+    }
   }
   archiveStream(item);
   mainWindow?.webContents.send('stream:found', item);
@@ -355,27 +453,48 @@ function parseVariantUrls(text, baseUrl) {
 }
 
 async function fetchPlaylistText(url, referer) {
+  const browsing = session.fromPartition(PARTITION);
+  const ses = proxySession || browsing;
+  let cookie = '';
   try {
-    const ses = proxySession || session.fromPartition(PARTITION);
-    const headers = { 'user-agent': CHROME_UA };
-    if (referer) {
-      headers.referer = referer;
-      try { headers.origin = new URL(referer).origin; } catch { /* ignore */ }
+    const jar = await browsing.cookies.get({ url });
+    if (jar.length) cookie = jar.map((c) => `${c.name}=${c.value}`).join('; ');
+  } catch { /* ignore */ }
+
+  const base = { 'user-agent': CHROME_UA, accept: '*/*' };
+  if (cookie) base.cookie = cookie;
+  const profiles = [];
+  if (referer) {
+    const full = { ...base, referer };
+    try { full.origin = new URL(referer).origin; } catch { /* ignore */ }
+    profiles.push(full);
+    profiles.push({ ...base, referer });
+  }
+  profiles.push(base);
+
+  for (const headers of profiles) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      const res = await ses.fetch(url, { headers, redirect: 'follow', signal: controller.signal });
+      clearTimeout(timer);
+      if (res.ok) {
+        const text = await res.text();
+        return text.length > 400000 ? text.slice(0, 400000) : text;
+      }
+      if (process.env.BV_DEBUG === '1') console.log('PLAYLIST_STATUS', res.status, url.slice(0, 90));
+      if (![401, 403, 410].includes(res.status) && res.status < 500) return '';
+    } catch {
+      if (process.env.BV_DEBUG === '1') console.log('PLAYLIST_FETCH_FAIL', url.slice(0, 90));
     }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const res = await ses.fetch(url, { headers, redirect: 'follow', signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return '';
-    const text = await res.text();
-    return text.length > 400000 ? text.slice(0, 400000) : text;
-  } catch { return ''; }
+  }
+  return '';
 }
 
 /** Detects whether a URL is a quality manifest and hides its child variants */
 async function inspectPlaylist(item) {
   if (!item || item.hidden || item.kind !== 'hls' || item.variants) return;
-  const text = await fetchPlaylistText(item.url, item.pageUrl);
+  const text = await fetchPlaylistText(item.url, item.frameUrl || item.pageUrl);
   if (!text.includes('#EXT-X-STREAM-INF')) return;
 
   const urls = parseVariantUrls(text, item.url).filter((u) => u !== item.url);
@@ -383,15 +502,29 @@ async function inspectPlaylist(item) {
 
   item.variants = urls.length;
   const hiddenIds = [];
+  const hiddenSet = new Set();
+  const masterKey = hlsMapKey(item.pageUrl, item.url);
 
   for (const childUrl of urls) {
+    const childKey = hlsMapKey(item.pageUrl, childUrl);
+    if (childKey === masterKey) continue;
     const childId = crypto.createHash('sha1').update(childUrl).digest('hex').slice(0, 12);
     variantIndex.set(childUrl, item.id);
-    const child = streams.get(childId);
-    if (child && child.id !== item.id && !child.hidden) {
-      child.hidden = true;
-      child.parentId = item.id;
-      hiddenIds.push(child.id);
+    hlsVariantKey.set(childKey, item.id);
+
+    const candidates = new Set([childId]);
+    const indexedId = hlsByKey.get(childKey);
+    if (indexedId) candidates.add(indexedId);
+    for (const candidateId of candidates) {
+      const child = streams.get(candidateId);
+      if (child && child.id !== item.id && !child.hidden) {
+        child.hidden = true;
+        child.parentId = item.id;
+        if (!hiddenSet.has(child.id)) {
+          hiddenSet.add(child.id);
+          hiddenIds.push(child.id);
+        }
+      }
     }
   }
 
@@ -629,6 +762,7 @@ function restoreStreams(pageUrl) {
   for (const item of bucket.values()) {
     if (streams.has(item.id)) continue;
     streams.set(item.id, item);
+    rememberHlsStream(item);
     mainWindow?.webContents.send('stream:found', item);
     added += 1;
   }
@@ -682,6 +816,8 @@ function addPageExtractionStream(pageUrl, pageTitle, summary) {
     contentType: 'text/html',
     size: 0,
     host: safeHost(pageUrl),
+    hostLabel: '',
+    frameUrl: pageUrl,
     pageUrl,
     pageTitle: summary.title || pageTitle || '',
     at: Date.now(),
@@ -699,7 +835,10 @@ function addPageExtractionStream(pageUrl, pageTitle, summary) {
     const oldest = [...streams.values()]
       .filter((s) => s.id !== id)
       .sort((a, b) => a.at - b.at)[0];
-    if (oldest) streams.delete(oldest.id);
+    if (oldest) {
+      forgetStreamKeys(oldest.id);
+      streams.delete(oldest.id);
+    }
   }
   archiveStream(item);
   mainWindow?.webContents.send('stream:found', item);
@@ -1091,7 +1230,7 @@ function cleanStaleJobs(dir) {
   } catch { /* ignore */ }
 }
 
-async function startDownload({ url, formatId, pageUrl, title, kind }) {
+async function startDownload({ url, formatId, pageUrl, referer, title, kind }) {
   if (!url || !/^https?:\/\//i.test(url)) throw new Error('Invalid URL');
 
   const id = crypto.randomUUID();
@@ -1119,7 +1258,7 @@ async function startDownload({ url, formatId, pageUrl, title, kind }) {
   ];
   if (formatId) args.push('-f', formatId);
   else args.push('-f', 'bv*+ba/b');
-  if (pageUrl) args.push('--referer', pageUrl);
+  if (referer || pageUrl) args.push('--referer', referer || pageUrl);
   if (cookieFile) args.push('--cookies', cookieFile);
   args.push('--', url);
 
@@ -1313,10 +1452,11 @@ function attachEditing(contents) {
 
     if (params.srcURL && (params.mediaType === 'video' || params.mediaType === 'audio')) {
       if (template.length) template.push({ type: 'separator' });
+      const mediaRef = params.frameURL || params.pageURL || '';
       template.push(
-        { label: t('menu.openPlayer'), click: () => mainWindow?.webContents.send('nav:open', playerUrlFor(params.srcURL, params.pageURL)) },
+        { label: t('menu.openPlayer'), click: () => mainWindow?.webContents.send('nav:open', playerUrlFor(params.srcURL, mediaRef)) },
         { label: t('menu.copyMediaUrl'), click: () => clipboard.writeText(params.srcURL) },
-        { label: t('menu.downloadFile'), click: () => mainWindow?.webContents.send('download:quick', { url: params.srcURL, pageUrl: params.pageURL }) },
+        { label: t('menu.downloadFile'), click: () => mainWindow?.webContents.send('download:quick', { url: params.srcURL, pageUrl: params.pageURL, referer: mediaRef }) },
       );
     }
 
@@ -1598,7 +1738,14 @@ function registerIpc() {
   });
 
   ipcMain.handle('streams:list', () => [...streams.values()]);
-  ipcMain.handle('streams:clear', () => { streams.clear(); variantIndex.clear(); stats.segments = 0; return true; });
+  ipcMain.handle('streams:clear', () => {
+    streams.clear();
+    variantIndex.clear();
+    hlsByKey.clear();
+    hlsVariantKey.clear();
+    stats.segments = 0;
+    return true;
+  });
 
   ipcMain.handle('streams:restore', (_e, pageUrl) => restoreStreams(String(pageUrl || '')));
 
@@ -1606,18 +1753,15 @@ function registerIpc() {
     for (const id of Array.isArray(ids) ? ids : []) {
       const item = streams.get(id);
       if (!item) continue;
-      variantIndex.delete(item.url);
-      for (const [childUrl, masterId] of [...variantIndex.entries()]) {
-        if (masterId === id) variantIndex.delete(childUrl);
-      }
+      forgetStreamKeys(id);
       streams.delete(id);
     }
     return true;
   });
 
-  ipcMain.handle('stream:formats', async (_e, { url, pageUrl }) => {
+  ipcMain.handle('stream:formats', async (_e, { url, pageUrl, referer }) => {
     try {
-      const info = await runYtDlpJson(url, pageUrl);
+      const info = await runYtDlpJson(url, referer || pageUrl);
       if (process.env.BV_DEBUG === '1') console.log('FORMATS_OK', url.slice(0, 80), (info.formats || []).length);
       return { ok: true, data: summarizeFormats(info) };
     } catch (e) {
@@ -2154,6 +2298,15 @@ async function runAudit() {
       add('formats.urls', formatSummary.formats.some((f) => /^https?:/i.test(f.url || '')), {
         protocol: formatSummary.formats[0] && formatSummary.formats[0].protocol,
       });
+      const keyA = hlsStreamKey('https://cdn.example.test/master.m3u8?t=one&e=100&id=7');
+      const keyB = hlsStreamKey('https://cdn.example.test/master.m3u8?e=999&t=two&id=7');
+      const keyC = hlsStreamKey('https://cdn.example.test/master.m3u8?t=one&e=100&id=8');
+      add('hls.token-key', keyA === keyB && keyA !== keyC, { a: keyA, b: keyB, c: keyC });
+      const frameA = requestFrameUrl({ frame: { url: 'https://embed.example.test/player.html' }, referrer: '' });
+      const frameB = requestFrameUrl({ frame: null, referrer: 'https://fallback.example.test/watch' });
+      const frameC = requestFrameUrl({ frame: { url: 'about:blank' }, referrer: '' });
+      add('sniff.frame-url', frameA === 'https://embed.example.test/player.html'
+        && frameB === 'https://fallback.example.test/watch' && frameC === '', { a: frameA, b: frameB, c: frameC });
     } else {
       add('formats.list', false, { error: formatError });
     }

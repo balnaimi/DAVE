@@ -10,7 +10,7 @@ A lightweight, desktop-only browser for capturing, playing, and saving media you
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.1.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.2.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -39,6 +39,7 @@ service.
 |---|---|
 | **Media capture** | Detects media requests (HLS, DASH, direct files) while you browse. |
 | **Page extraction** | When a video is only delivered to the browser, extracts its formats into one **VIDEO** card with Play and Download. |
+| **Embedded players** | Media inside embedded frames is labelled with the player/server host; repeated HLS entries are collapsed. |
 | **Clean player** | Plays HLS and direct media with a minimal player, no site scripts, no overlays. |
 | **Downloads** | Merges audio and video, shows progress and history, and saves sequential file names. |
 | **Recorder** | Captures audio that a page plays in real time, including streams decrypted by the page. |

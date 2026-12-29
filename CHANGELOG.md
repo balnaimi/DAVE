@@ -4,6 +4,28 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.2.0] — 2026-12-29
+
+### Features
+- Embedded-player attribution: media requested by an embedded frame now shows the player/server host as the
+  primary label, with the media host kept in the tooltip. Grouping still follows the top-level page.
+- Frame-aware references: the clean player, format lookup, downloads, and context-menu actions use the
+  originating frame URL as the HTTP referer.
+- HLS deduplication: playlist comparison ignores ephemeral auth/token query parameters and is scoped per
+  page. Token-refreshed master playlists and their known variant playlists collapse into one card.
+- HLS child variants are hidden even when the player fetches them with a refreshed token.
+- Playlist inspection now tries referer/origin/bare request profiles with browsing cookies, so variant
+  detection works when a CDN rejects a cross-origin playlist request.
+
+### Fixes
+- Fixed an undefined helper when refreshing an already-known stream; the current page URL is now used.
+
+### Notes
+- Embedded players are not auto-clicked. Sites whose players require a manual click or a Cloudflare-style
+  verification remain user-driven.
+
+---
+
 ## [5.1.0] — 2026-12-29
 
 ### Features
