@@ -546,7 +546,7 @@ function openPlayer(stream) {
   url.searchParams.set('src', stream.url);
   url.searchParams.set('type', stream.kind);
   url.searchParams.set('ref', stream.frameUrl || stream.pageUrl || view.getURL() || '');
-  url.searchParams.set('title', (() => { try { return view.getTitle() || ''; } catch { return ''; } })());
+  url.searchParams.set('title', stream.pageTitle || (() => { try { return view.getTitle() || ''; } catch { return ''; } })());
   url.searchParams.set('t', playerToken);
   api.allowNavigation();
   view.loadURL(url.href).catch(() => toast(t('card.playerOpenFailed'), 'err'));
@@ -787,7 +787,7 @@ function makeCard(stream) {
       formatId: quality.value || undefined,
       pageUrl: stream.pageUrl || view.getURL(),
       referer: stream.frameUrl || stream.pageUrl || '',
-      title: (() => { try { return view.getTitle(); } catch { return ''; } })(),
+      title: stream.pageTitle || (() => { try { return view.getTitle(); } catch { return ''; } })(),
       kind: stream.kind,
     });
     dlBtn.disabled = false;

@@ -1,7 +1,7 @@
 {
   "name": "dave",
   "productName": "DAVE",
-  "version": "5.4.0",
+  "version": "5.4.1",
   "description": "DAVE — Download And View Easily · Download Audio Video Everywhere",
   "main": "src/main.js",
   "author": {

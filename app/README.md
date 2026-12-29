@@ -80,8 +80,8 @@ npm ci
 
 `--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, pop-up
 blocking, playback guard rules, the clean-watch label/controls, the in-app guide and its translations, the player
-(HLS/direct/error), proxy security, cookies, downloads UI, recording + split, history, settings persistence,
-and language switching (including the toolbar button).
+(HLS/direct/error), HLS quality-variant dedupe, proxy security, cookies, downloads UI, recording + split,
+history, settings persistence, and language switching (including the toolbar button).
 
 ## Versioning
 

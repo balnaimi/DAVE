@@ -4,6 +4,19 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.4.1] — 2026-12-29
+
+### Fixes
+- HLS quality copies are collapsed into one card even when a site requests the quality playlists with
+  per-request path tokens. A page that used to show the same video several times (separate 720p, 360p
+  and master cards) now keeps the master card with its quality selector. Child playlists are matched by
+  page, CDN host, and file name, and hidden as soon as the master playlist is parsed.
+- Opening another stream from the clean player no longer repeats the “— Clean view” suffix in the window
+  title. The clean player and download history now use the stream's own page title instead of the title
+  of the currently open page.
+
+---
+
 ## [5.4.0] — 2026-12-29
 
 ### Features

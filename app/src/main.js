@@ -75,6 +75,7 @@ const MAX_STREAMS = 80;         // list cap so it does not grow while browsing
 const variantIndex = new Map();  // quality variant URL -> master id
 const hlsByKey = new Map();      // page-scoped normalised HLS URL -> stream id
 const hlsVariantKey = new Map(); // page-scoped normalised HLS variant URL -> master id
+const hlsVariantName = new Map(); // page-scoped HLS variant host + file name -> master id
 const pageArchive = new Map();    // page -> discovered links (not cleared by Clear list)
 const downloads = new Map();    // id -> job
 const stats = { segments: 0, pages: 0 };
@@ -103,6 +104,14 @@ const HLS_TOKEN_PARAMS = new Set([
   'sparams', 'fexp', 'ei', 'requiressl', 'mh', 'mm', 'mn', 'ms', 'mt', 'mv',
   'mvi', 'pl', 'rms', 'c', 'cps', 'met', 'xpc', 'fvip', 'epbp', 'keepalive',
   'rqh', 'lsparams', 'lsp', 'pot',
+]);
+
+// Variant playlists with these common file names need the exact URL match:
+// matching by name alone could hide a different video on the same page.
+const GENERIC_HLS_FILES = new Set([
+  'index.m3u8', 'master.m3u8', 'playlist.m3u8', 'chunklist.m3u8', 'video.m3u8',
+  'stream.m3u8', 'manifest.m3u8', 'source.m3u8', 'media.m3u8', 'hls.m3u8',
+  'prog_index.m3u8', 'playlist_b.m3u8',
 ]);
 
 let mainWindow = null;
@@ -382,6 +391,17 @@ function hlsMapKey(pageUrl, url) {
   return `${pageUrl || ''}\n${hlsStreamKey(url)}`;
 }
 
+/** Page-scoped identity of a quality playlist that survives per-request path tokens. */
+function hlsVariantNameKey(pageUrl, url) {
+  try {
+    const u = new URL(url);
+    const file = u.pathname.split('/').pop() || '';
+    if (!/\.m3u8$/i.test(file)) return '';
+    if (GENERIC_HLS_FILES.has(file.toLowerCase())) return '';
+    return `${pageUrl || ''}\n${u.host.toLowerCase()}\n${file.toLowerCase()}`;
+  } catch { return ''; }
+}
+
 /** Removes all HLS bookkeeping that points at a stream */
 function forgetStreamKeys(id) {
   const item = streams.get(id);
@@ -390,6 +410,9 @@ function forgetStreamKeys(id) {
   }
   for (const [key, masterId] of [...hlsVariantKey.entries()]) {
     if (masterId === id) hlsVariantKey.delete(key);
+  }
+  for (const [key, masterId] of [...hlsVariantName.entries()]) {
+    if (masterId === id) hlsVariantName.delete(key);
   }
   for (const [key, streamId] of [...hlsByKey.entries()]) {
     if (streamId === id) hlsByKey.delete(key);
@@ -472,7 +495,9 @@ function addStream(details) {
 
   const exactMaster = variantIndex.get(url);
   const normalizedMaster = info.kind === 'hls' ? hlsVariantKey.get(hlsMapKey(page.url, url)) : '';
-  const masterId = [exactMaster, normalizedMaster].find((mid) => mid && streams.has(mid)) || '';
+  const nameKey = info.kind === 'hls' ? hlsVariantNameKey(page.url, url) : '';
+  const namedMaster = nameKey ? hlsVariantName.get(nameKey) : '';
+  const masterId = [exactMaster, normalizedMaster, namedMaster].find((mid) => mid && streams.has(mid)) || '';
   const item = {
     id,
     url,
@@ -590,6 +615,7 @@ async function inspectPlaylist(item) {
   const hiddenIds = [];
   const hiddenSet = new Set();
   const masterKey = hlsMapKey(item.pageUrl, item.url);
+  const variantNames = new Set();
 
   for (const childUrl of urls) {
     const childKey = hlsMapKey(item.pageUrl, childUrl);
@@ -597,6 +623,11 @@ async function inspectPlaylist(item) {
     const childId = crypto.createHash('sha1').update(childUrl).digest('hex').slice(0, 12);
     variantIndex.set(childUrl, item.id);
     hlsVariantKey.set(childKey, item.id);
+    const nameKey = hlsVariantNameKey(item.pageUrl, childUrl);
+    if (nameKey) {
+      hlsVariantName.set(nameKey, item.id);
+      variantNames.add(nameKey);
+    }
 
     const candidates = new Set([childId]);
     const indexedId = hlsByKey.get(childKey);
@@ -610,6 +641,22 @@ async function inspectPlaylist(item) {
           hiddenSet.add(child.id);
           hiddenIds.push(child.id);
         }
+      }
+    }
+  }
+
+  // The site may request quality playlists with one-time path tokens before it
+  // requests the master. Match those existing cards by host and file name.
+  if (variantNames.size) {
+    for (const child of streams.values()) {
+      if (child.id === item.id || child.kind !== 'hls' || child.hidden) continue;
+      if (child.pageUrl !== item.pageUrl) continue;
+      if (!variantNames.has(hlsVariantNameKey(item.pageUrl, child.url))) continue;
+      child.hidden = true;
+      child.parentId = item.id;
+      if (!hiddenSet.has(child.id)) {
+        hiddenSet.add(child.id);
+        hiddenIds.push(child.id);
       }
     }
   }
@@ -1959,6 +2006,7 @@ function registerIpc() {
     variantIndex.clear();
     hlsByKey.clear();
     hlsVariantKey.clear();
+    hlsVariantName.clear();
     stats.segments = 0;
     return true;
   });
@@ -2159,6 +2207,15 @@ async function runScreenshot(outPath) {
     await new Promise((r) => setTimeout(r, 700));
   }
   await new Promise((r) => setTimeout(r, 6000));
+
+  // Screenshots show the settled UI; finish entry animations even when the
+  // window is occluded and its animation clock has not advanced.
+  try {
+    await mainWindow.webContents.executeJavaScript(
+      "document.getAnimations().forEach((a) => { try { a.finish(); } catch { /* ignore infinite animations */ } }); true"
+    );
+    await new Promise((r) => setTimeout(r, 300));
+  } catch { /* ignore */ }
 
   if (process.env.BV_DEBUG === '1') {
     try {
@@ -2891,6 +2948,66 @@ async function runAudit() {
       && startLabel === LOCALES.ar['start.search']
       && langCode === 'AR'
       && String(langUi.version).startsWith('v' + app.getVersion()), { ...langUi, startLabel, langCode });
+
+    /* ---------- 7j) HLS quality variant dedupe ---------- */
+    let dedupeServer = null;
+    try {
+      const http = require('node:http');
+      const dedupePort = await new Promise((resolve) => {
+        dedupeServer = http.createServer((req, res) => {
+          const reqUrl = new URL(req.url, 'http://127.0.0.1');
+          if (reqUrl.pathname === '/page.html') {
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+            res.end(`<!doctype html><title>HLS variant dedupe</title><script>
+              (async () => {
+                await fetch('/hls/first-token/155_hd720b_playlist.m3u8?t=one').catch(() => {});
+                await fetch('/hls/master.m3u8').catch(() => {});
+              })();
+            </script>`);
+            return;
+          }
+          if (reqUrl.pathname === '/hls/master.m3u8') {
+            res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+            res.end(['#EXTM3U', '#EXT-X-STREAM-INF:BANDWIDTH=1247150,RESOLUTION=1280x720', '/hls/second-token/155_hd720b_playlist.m3u8?t=two', ''].join(String.fromCharCode(10)));
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+          res.end(['#EXTM3U', '#EXT-X-TARGETDURATION:10', '#EXTINF:10,', 'segment.ts', '#EXT-X-ENDLIST', ''].join(String.fromCharCode(10)));
+        });
+        dedupeServer.listen(0, '127.0.0.1', () => resolve(dedupeServer.address().port));
+      });
+      const dedupePage = `http://127.0.0.1:${dedupePort}/page.html`;
+      await view(dedupePage);
+      let dedupeState = null;
+      for (let i = 0; i < 24; i += 1) {
+        await sleep(500);
+        const testStreams = [...streams.values()].filter((s) => s.pageUrl === dedupePage);
+        const master = testStreams.find((s) => s.kind === 'hls' && s.variants > 0);
+        if (master) {
+          dedupeState = {
+            master: master.id,
+            variants: master.variants,
+            total: testStreams.length,
+            visible: testStreams.filter((s) => !s.hidden).map((s) => s.id),
+          };
+          break;
+        }
+      }
+      await sleep(700);
+      const dedupeUi = await ui(`(() => {
+        const groups = [...document.querySelectorAll('#stream-list .group')];
+        const group = groups.find((g) => /HLS variant dedupe/.test(g.querySelector('.group-title')?.textContent || ''));
+        return { cards: group ? group.querySelectorAll('.card').length : 0 };
+      })()`);
+      add('sniff.hls-variant-dedupe', Boolean(dedupeState && dedupeState.variants === 1
+        && dedupeState.total >= 2
+        && dedupeState.visible.length === 1 && dedupeState.visible[0] === dedupeState.master
+        && dedupeUi.cards === 1), { ...(dedupeState || {}), ...dedupeUi });
+    } catch (e) {
+      add('sniff.hls-variant-dedupe', false, { error: String((e && e.message) || e) });
+    } finally {
+      try { if (dedupeServer) dedupeServer.close(); } catch { /* ignore */ }
+    }
 
     /* ---------- 8) History & settings ---------- */
     add('history.entries', readHistory().length >= 3, { count: readHistory().length });
