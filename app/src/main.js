@@ -1,0 +1,2318 @@
+'use strict';
+
+const {
+  app, BrowserWindow, Menu, ipcMain, session, shell, dialog, webContents, protocol, clipboard,
+} = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
+
+/* ============================== Paths ============================== */
+
+// Custom scheme routed through the main process: bypasses CORS and sets Referer/User-Agent
+const MEDIA_SCHEME = 'bvmedia';
+protocol.registerSchemesAsPrivileged([{
+  scheme: MEDIA_SCHEME,
+  privileges: {
+    standard: true,
+    secure: true,
+    supportFetchAPI: true,
+    stream: true,
+    corsEnabled: true,
+    bypassCSP: true,
+  },
+}]);
+
+// Session token: no external site can use the proxy
+const MEDIA_TOKEN = crypto.randomBytes(16).toString('hex');
+
+const PARTITION = 'persist:blob-video';
+const APP_ROOT = path.join(__dirname, '..');
+const UI_DIR = path.join(__dirname, 'ui');
+const BIN_DIR = app.isPackaged
+  ? path.join(process.resourcesPath, 'bin')
+  : path.join(APP_ROOT, 'resources', 'bin');
+
+const CHROME_UA =
+  `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) ` +
+  `Chrome/${process.versions.chrome} Safari/537.36`;
+
+const fileExists = (p) => { try { fs.accessSync(p); return true; } catch { return false; } };
+const YTDLP = fileExists(path.join(BIN_DIR, 'yt-dlp')) ? path.join(BIN_DIR, 'yt-dlp') : 'yt-dlp';
+const FFMPEG_DIR = fileExists(path.join(BIN_DIR, 'ffmpeg')) ? BIN_DIR : null;
+
+// Duration of an audio/video file (in seconds) via ffmpeg
+function mediaDurationSync(file) {
+  return new Promise((resolve) => {
+    if (!FFMPEG_DIR) { resolve(0); return; }
+    const proc = spawn(path.join(FFMPEG_DIR, 'ffmpeg'), ['-hide_banner', '-i', file]);
+    let err = '';
+    proc.stderr.on('data', (d) => { err += d; });
+    proc.on('error', () => resolve(0));
+    proc.on('close', () => {
+      const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(err);
+      resolve(m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : 0);
+    });
+  });
+}
+
+const WIDEVINE_DIR = app.isPackaged
+  ? path.join(process.resourcesPath, 'widevine')
+  : path.join(APP_ROOT, 'resources', 'widevine');
+
+const FILTERS_DIR = app.isPackaged
+  ? path.join(process.resourcesPath, 'filters')
+  : path.join(APP_ROOT, 'resources', 'filters');
+
+/* ============================== State ============================== */
+
+const streams = new Map();      // id -> stream
+const MAX_STREAMS = 80;         // list cap so it does not grow while browsing
+const variantIndex = new Map();  // quality variant URL -> master id
+const pageArchive = new Map();    // page -> discovered links (not cleared by Clear list)
+const downloads = new Map();    // id -> job
+const stats = { segments: 0, pages: 0 };
+
+let mainWindow = null;
+let settings = { outputDir: '', quality: 'best', autoSniff: true, adblock: true, lang: 'en' };
+
+const LOCALES = require('./ui/locales.js');
+function currentLang() {
+  return settings && settings.lang === 'ar' ? 'ar' : 'en';
+}
+function t(key, vars) {
+  const table = LOCALES[currentLang()] || LOCALES.en;
+  let text = table[key] !== undefined ? table[key] : (LOCALES.en[key] !== undefined ? LOCALES.en[key] : key);
+  if (vars) {
+    for (const k of Object.keys(vars)) text = text.split('{' + k + '}').join(String(vars[k]));
+  }
+  return text;
+}
+
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+const historyFile = () => path.join(app.getPath('userData'), 'downloads.json');
+const bookmarksFile = () => path.join(app.getPath('userData'), 'bookmarks.json');
+
+function readBookmarks() {
+  try {
+    const list = JSON.parse(fs.readFileSync(bookmarksFile(), 'utf8'));
+    return Array.isArray(list) ? list : [];
+  } catch { return []; }
+}
+
+function writeBookmarks(list) {
+  try {
+    fs.mkdirSync(path.dirname(bookmarksFile()), { recursive: true });
+    fs.writeFileSync(bookmarksFile(), JSON.stringify(list.slice(0, 500), null, 2));
+  } catch { /* ignore */ }
+}
+
+/* ============================== Widevine + migration ============================== */
+
+/** Copies the bundled CDM to the user folder where Chromium looks for it */
+function installWidevine() {
+  try {
+    const manifestPath = path.join(WIDEVINE_DIR, 'manifest.json');
+    if (!fileExists(manifestPath)) return false;
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const version = String(manifest.version || '');
+    if (!version) return false;
+
+    const target = path.join(app.getPath('userData'), 'WidevineCdm', version);
+    const soName = 'libwidevinecdm.so';
+    const targetSo = path.join(target, '_platform_specific', 'linux_x64', soName);
+    if (fileExists(targetSo)) return true;
+
+    fs.mkdirSync(path.join(target, '_platform_specific', 'linux_x64'), { recursive: true });
+    fs.copyFileSync(manifestPath, path.join(target, 'manifest.json'));
+    fs.copyFileSync(path.join(WIDEVINE_DIR, '_platform_specific', 'linux_x64', soName), targetSo);
+    if (process.env.BV_DEBUG === '1') console.log('WIDEVINE installed', version);
+    return true;
+  } catch { return false; }
+}
+
+/** Migrate legacy data (Blob Video) to the new name */
+function migrateOldData() {
+  try {
+    const next = app.getPath('userData');
+    // Only migrate when the new folder is actually fresh
+    if (fileExists(path.join(next, 'settings.json'))) return;
+
+    for (const legacyName of ['Blob Browser', 'Blob Video']) {
+      const prev = path.join(path.dirname(next), legacyName);
+      if (next === prev || !fs.existsSync(prev)) continue;
+      fs.mkdirSync(next, { recursive: true });
+      for (const entry of ['settings.json', 'downloads.json', 'bookmarks.json', 'player.log']) {
+        const from = path.join(prev, entry);
+        if (fs.existsSync(from)) fs.copyFileSync(from, path.join(next, entry));
+      }
+      const partsFrom = path.join(prev, 'Partitions');
+      if (fs.existsSync(partsFrom)) {
+        fs.cpSync(partsFrom, path.join(next, 'Partitions'), { recursive: true, errorOnExist: false, force: false });
+      }
+      if (process.env.BV_DEBUG === '1') console.log('MIGRATED from', prev);
+      break;
+    }
+  } catch { /* ignore */ }
+}
+
+function loadSettings() {
+  try {
+    Object.assign(settings, JSON.parse(fs.readFileSync(settingsFile(), 'utf8')));
+  } catch { /* first run */ }
+  if (!settings.outputDir) settings.outputDir = path.join(app.getPath('downloads'), 'DAVE');
+  adblockState.enabled = settings.adblock !== false;
+  try { fs.mkdirSync(settings.outputDir, { recursive: true }); } catch { /* ignore */ }
+}
+
+function saveSettings() {
+  try {
+    fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
+    fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2));
+  } catch { /* ignore */ }
+}
+
+function readHistory() {
+  try { return JSON.parse(fs.readFileSync(historyFile(), 'utf8')).slice(0, 60); } catch { return []; }
+}
+
+function writeHistory(list) {
+  try {
+    fs.mkdirSync(path.dirname(historyFile()), { recursive: true });
+    fs.writeFileSync(historyFile(), JSON.stringify(list.slice(0, 60), null, 2));
+  } catch { /* ignore */ }
+}
+
+/* ============================== Link sniffing ============================== */
+
+const SEGMENT_RE = /\.(ts|m4s|cmfv|cmfa|aac|mp2t)(\?|#|$)/i;
+const FILE_RE = /\.(mp4|m4v|webm|mov|mkv|mp3|m4a|ogg|flac|opus)(\?|#|$)/i;
+
+function headerOf(headers, name) {
+  if (!headers) return '';
+  const raw = headers[name] || headers[name.toLowerCase()];
+  const v = Array.isArray(raw) ? raw[0] : raw;
+  return v == null ? '' : String(v);
+}
+
+function pageInfoOf(details) {
+  try {
+    const wc = webContents.fromId(details.webContentsId);
+    if (!wc) return { url: '', title: '' };
+    return { url: wc.getURL(), title: wc.getTitle() };
+  } catch { return { url: '', title: '' }; }
+}
+
+/** Rough domain comparison (eTLD+1) — enough to recognise same-site windows */
+function registrable(hostname) {
+  const parts = String(hostname || '').toLowerCase().replace(/^www\./, '').split('.');
+  if (parts.length <= 2) return parts.join('.');
+  return parts.slice(-2).join('.');
+}
+
+function sameSite(a, b) {
+  try {
+    return registrable(new URL(a).hostname) === registrable(new URL(b).hostname);
+  } catch { return false; }
+}
+
+function safeHost(url) {
+  try { return new URL(url).host.replace(/^www\./, ''); } catch { return ''; }
+}
+
+function classify(details) {
+  const url = details.url || '';
+  if (!/^https?:/i.test(url)) return null;
+  const ct = headerOf(details.responseHeaders, 'content-type').toLowerCase();
+
+  if (/mpegts|mp2t/i.test(ct) || SEGMENT_RE.test(url)) {
+    stats.segments += 1;
+    return { segment: true };
+  }
+
+  if (/mpegurl/i.test(ct) || /\.m3u8(\?|#|$)/i.test(url)) return { kind: 'hls', ct };
+  if (/dash\+xml/i.test(ct) || /\.mpd(\?|#|$)/i.test(url)) return { kind: 'dash', ct };
+  if (/^(video|audio)\//.test(ct) || (/^application\/(octet-stream|x-mpegurl)/.test(ct) && FILE_RE.test(url))) {
+    return { kind: 'file', ct };
+  }
+  if (FILE_RE.test(url) && ['media', 'xhr', 'other', 'object'].includes(details.resourceType)) {
+    return { kind: 'file', ct };
+  }
+  return null;
+}
+
+function addStream(details) {
+  if (!settings.autoSniff) return;
+  const info = classify(details);
+  if (!info) return;
+  if (info.segment) {
+    mainWindow?.webContents.send('sniffer:stats', { segments: stats.segments });
+    return;
+  }
+
+  const url = details.url;
+  const id = crypto.createHash('sha1').update(url).digest('hex').slice(0, 12);
+
+  const known = streams.get(id);
+  if (known) {
+    known.at = Date.now();          // re-detected: refresh ordering
+    known.pageUrl = pageUrlOf(details) || known.pageUrl;
+    mainWindow?.webContents.send('stream:seen', id);
+    return;
+  }
+
+  const size = Number(headerOf(details.responseHeaders, 'content-length')) || 0;
+  const page = pageInfoOf(details);
+  const masterId = variantIndex.get(url);
+  const item = {
+    id,
+    url,
+    kind: info.kind,
+    contentType: info.ct,
+    size,
+    host: safeHost(url),
+    pageUrl: page.url,
+    pageTitle: page.title,
+    at: Date.now(),
+    variants: 0,
+    parentId: masterId || null,
+    hidden: Boolean(masterId),
+  };
+  streams.set(id, item);
+  if (streams.size > MAX_STREAMS) {
+    const oldest = [...streams.values()].sort((a, b) => a.at - b.at)[0];
+    if (oldest && oldest.id !== id) streams.delete(oldest.id);
+  }
+  archiveStream(item);
+  mainWindow?.webContents.send('stream:found', item);
+  if (item.kind === 'hls') setTimeout(() => { inspectPlaylist(item).catch(() => {}); }, 80);
+}
+
+/* ------------------------------ Quality manifest parsing ------------------------------ */
+
+function parseVariantUrls(text, baseUrl) {
+  const urls = [];
+  const lines = String(text).split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!lines[i].trim().startsWith('#EXT-X-STREAM-INF')) continue;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const next = lines[j].trim();
+      if (!next) continue;
+      if (next.startsWith('#')) continue;
+      try { urls.push(new URL(next, baseUrl).href); } catch { /* ignore */ }
+      break;
+    }
+  }
+  return urls;
+}
+
+async function fetchPlaylistText(url, referer) {
+  try {
+    const ses = proxySession || session.fromPartition(PARTITION);
+    const headers = { 'user-agent': CHROME_UA };
+    if (referer) {
+      headers.referer = referer;
+      try { headers.origin = new URL(referer).origin; } catch { /* ignore */ }
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await ses.fetch(url, { headers, redirect: 'follow', signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return '';
+    const text = await res.text();
+    return text.length > 400000 ? text.slice(0, 400000) : text;
+  } catch { return ''; }
+}
+
+/** Detects whether a URL is a quality manifest and hides its child variants */
+async function inspectPlaylist(item) {
+  if (!item || item.hidden || item.kind !== 'hls' || item.variants) return;
+  const text = await fetchPlaylistText(item.url, item.pageUrl);
+  if (!text.includes('#EXT-X-STREAM-INF')) return;
+
+  const urls = parseVariantUrls(text, item.url).filter((u) => u !== item.url);
+  if (!urls.length) return;
+
+  item.variants = urls.length;
+  const hiddenIds = [];
+
+  for (const childUrl of urls) {
+    const childId = crypto.createHash('sha1').update(childUrl).digest('hex').slice(0, 12);
+    variantIndex.set(childUrl, item.id);
+    const child = streams.get(childId);
+    if (child && child.id !== item.id && !child.hidden) {
+      child.hidden = true;
+      child.parentId = item.id;
+      hiddenIds.push(child.id);
+    }
+  }
+
+  mainWindow?.webContents.send('stream:update', { id: item.id, variants: item.variants, hiddenIds });
+}
+
+/* ============================== Ad blocking ============================== */
+
+const adblockState = { engine: null, enabled: true, blocked: 0, reason: '' };
+let popupsBlocked = 0;
+let cosmeticCss = '';
+
+const AD_TYPE_MAP = {
+  mainFrame: 'main_frame',
+  subFrame: 'sub_frame',
+  stylesheet: 'stylesheet',
+  script: 'script',
+  image: 'image',
+  font: 'font',
+  object: 'object',
+  xhr: 'xmlhttprequest',
+  ping: 'ping',
+  cspReport: 'csp_report',
+  media: 'media',
+  webSocket: 'websocket',
+  other: 'other',
+};
+
+// Never block video/audio links — that is the app's core purpose
+const NEVER_BLOCK_RE = /\.(m3u8|mpd|mp4|m4v|webm|mov|m4s|ts|m4a|mp3|aac|flac|ogg)(\?|#|$)/i;
+
+// Never block human-verification infrastructure: blocking it makes sites reject the browser
+const CHALLENGE_ALLOW_RE = /(^|\.)(challenges\.cloudflare\.com|cloudflare\.com\/cdn-cgi\/challenge-platform|hcaptcha\.com|recaptcha\.net|google\.com\/recaptcha|turnstile)/i;
+
+function pushAdblockStats() {
+  mainWindow?.webContents.send('adblock:stats', {
+    enabled: adblockState.enabled,
+    blocked: adblockState.blocked,
+    available: Boolean(adblockState.engine),
+  });
+}
+
+function loadAdblockEngine() {
+  try {
+    const { FiltersEngine } = require('@ghostery/adblocker');
+    const parts = [];
+    for (const file of ['easylist.txt', 'easyprivacy.txt']) {
+      try { parts.push(fs.readFileSync(path.join(FILTERS_DIR, file), 'utf8')); } catch { /* skip */ }
+    }
+    try { cosmeticCss = fs.readFileSync(path.join(FILTERS_DIR, 'cosmetic.css'), 'utf8'); } catch { /* skip */ }
+    if (!parts.length) { adblockState.reason = 'No filter lists'; return; }
+    adblockState.engine = FiltersEngine.parse(parts.join('\n'));
+  } catch (e) {
+    adblockState.reason = String(e && e.message || e);
+  }
+}
+
+function attachAdblock(ses) {
+  let makeRequest = null;
+  try { ({ makeRequest } = require('@ghostery/adblocker')); } catch { /* unavailable */ }
+
+  ses.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
+    if (!makeRequest || !adblockState.enabled || !adblockState.engine) return callback({});
+    // Not from a page (main-process/proxy request) → never block
+    if (details.webContentsId == null) return callback({});
+    if (details.resourceType === 'media' || NEVER_BLOCK_RE.test(details.url)) return callback({});
+    if (CHALLENGE_ALLOW_RE.test(details.url)) return callback({});
+
+    let block = false;
+    try {
+      const res = adblockState.engine.match(makeRequest({
+        url: details.url,
+        type: AD_TYPE_MAP[details.resourceType] || 'other',
+        sourceUrl: details.referrer || '',
+      }));
+      block = Boolean(res && res.match);
+    } catch { /* never break browsing on matcher errors */ }
+
+    if (!block) return callback({});
+    if (process.env.BV_DEBUG === '1') {
+      console.log('ADBLOCK_BLOCK', JSON.stringify({ url: details.url.slice(0, 120), type: details.resourceType, wc: details.webContentsId, ref: String(details.referrer || '').slice(0, 60) }));
+    }
+    adblockState.blocked += 1;
+    logPlayer(`ADBLOCK_BLOCK ${String(details.url).slice(0, 200)}`);
+    if (adblockState.blocked <= 3 || adblockState.blocked % 10 === 0) pushAdblockStats();
+    return callback({ cancel: true });
+  });
+
+  // Load the engine after the UI is up (parsing ~3.5MB takes fractions of a second)
+  setTimeout(() => {
+    loadAdblockEngine();
+    pushAdblockStats();
+  }, 250);
+}
+
+const LOG_FILE = () => path.join(app.getPath('userData'), 'player.log');
+
+function logPlayer(line) {
+  try {
+    const file = LOG_FILE();
+    if (fs.existsSync(file) && fs.statSync(file).size > 300000) fs.writeFileSync(file, '');
+    fs.appendFileSync(file, `${new Date().toISOString()} ${line}\n`);
+  } catch { /* ignore */ }
+}
+
+// Fully separate session for media requests: no ad blocking, no link sniffing,
+// so neither interferes with video playback.
+let proxySession = null;
+
+function attachMediaProxy(ses) {
+  proxySession = session.fromPartition('bv-proxy');
+  proxySession.setUserAgent(CHROME_UA);
+
+  ses.protocol.handle(MEDIA_SCHEME, async (request) => {
+    let url;
+    try { url = new URL(request.url); } catch { return new Response('bad request', { status: 400 }); }
+
+    if (url.searchParams.get('t') !== MEDIA_TOKEN) return new Response('forbidden', { status: 403 });
+
+    // Diagnostic channel from the player page (no IPC)
+    if (url.host === 'log') {
+      logPlayer('PLAYER ' + String(url.searchParams.get('e') || '').slice(0, 800));
+      return new Response('ok');
+    }
+
+    const target = url.searchParams.get('u');
+    if (!target) return new Response('missing url', { status: 400 });
+
+    const referer = url.searchParams.get('r') || '';
+
+    const baseHeaders = new Headers();
+    for (const [key, value] of request.headers) {
+      if (/^(host|origin|referer|sec-fetch-.*|cookie)$/i.test(key)) continue;
+      baseHeaders.set(key, value);
+    }
+    baseHeaders.set('user-agent', CHROME_UA);
+
+    // Browsing-session cookies are copied manually because the request comes from an isolated session
+    try {
+      const jar = await ses.cookies.get({ url: target });
+      const cookie = jar
+        .filter((c) => !c.session || true)
+        .map((c) => `${c.name}=${c.value}`)
+        .join('; ');
+      if (cookie) baseHeaders.set('cookie', cookie);
+    } catch { /* ignore */ }
+
+    // Some CDNs break with Origin/Referer — try three header profiles progressively
+    const profiles = [];
+    if (referer) {
+      const full = new Headers(baseHeaders);
+      full.set('referer', referer);
+      try { full.set('origin', new URL(referer).origin); } catch { /* ignore */ }
+      profiles.push(full);
+
+      const refOnly = new Headers(baseHeaders);
+      refOnly.set('referer', referer);
+      profiles.push(refOnly);
+    }
+    profiles.push(new Headers(baseHeaders));
+
+    let lastError = null;
+    let lastResponse = null;
+
+    for (let i = 0; i < profiles.length; i += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 25000);
+      const init = {
+        method: request.method,
+        headers: profiles[i],
+        redirect: 'follow',
+        signal: controller.signal,
+      };
+      if (request.method !== 'GET' && request.method !== 'HEAD' && request.body) {
+        init.body = request.body;
+        init.duplex = 'half';
+      }
+
+      try {
+        const upstream = await proxySession.fetch(target, init);
+        clearTimeout(timer);
+
+        const retriable = upstream.status === 401 || upstream.status === 403 || upstream.status >= 500;
+        if (retriable && i < profiles.length - 1) {
+          lastResponse = upstream;
+          let hostPath = target;
+          try { const t = new URL(target); hostPath = t.host + t.pathname; } catch { /* ignore */ }
+          logPlayer(`PROXY_STATUS profile=${i} status=${upstream.status} url=${hostPath}`);
+          continue; // try the lighter profile
+        }
+
+        if (process.env.BV_DEBUG === '1' && i > 0) console.log('PROXY_PROFILE', i, upstream.status, target.slice(0, 70));
+
+        const outHeaders = new Headers();
+        for (const [key, value] of upstream.headers) outHeaders.set(key, value);
+        if (!outHeaders.has('accept-ranges')) outHeaders.set('accept-ranges', 'bytes');
+        return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: outHeaders });
+      } catch (e) {
+        clearTimeout(timer);
+        lastError = e;
+        let hostPath = target;
+        try { const t = new URL(target); hostPath = t.host + t.pathname; } catch { /* ignore */ }
+        logPlayer(`PROXY_FAIL profile=${i} url=${hostPath} err=${String(e && e.message)}`);
+        if (process.env.BV_DEBUG === '1') console.log('PROXY_FAIL', i, String(e && e.message), target.slice(0, 70));
+      }
+    }
+
+    if (lastResponse) return lastResponse;
+    logPlayer(`PROXY_GIVEUP err=${String(lastError && lastError.message)}`);
+    return new Response('upstream error: ' + (lastError && lastError.message), { status: 502 });
+  });
+}
+
+function archiveStream(item) {
+  const key = item.pageUrl || '';
+  if (!key) return;
+  if (!pageArchive.has(key)) pageArchive.set(key, new Map());
+  const bucket = pageArchive.get(key);
+  bucket.set(item.id, item);
+  if (bucket.size > 120) {
+    const oldest = [...bucket.values()].sort((a, b) => a.at - b.at)[0];
+    if (oldest) bucket.delete(oldest.id);
+  }
+  if (pageArchive.size > 30) {
+    const oldestKey = pageArchive.keys().next().value;
+    pageArchive.delete(oldestKey);
+  }
+}
+
+/** Reshows links of a page discovered earlier (after refresh or back) */
+function restoreStreams(pageUrl) {
+  const bucket = pageArchive.get(pageUrl);
+  if (!bucket) return 0;
+  let added = 0;
+  for (const item of bucket.values()) {
+    if (streams.has(item.id)) continue;
+    streams.set(item.id, item);
+    mainWindow?.webContents.send('stream:found', item);
+    added += 1;
+  }
+  return added;
+}
+
+// Browser language is set in AppRun via LANGUAGE=ar:en (gives navigator.languages = ["ar","en"])
+function attachSniffer() {
+  const ses = session.fromPartition(PARTITION);
+  ses.setUserAgent(CHROME_UA);
+
+  ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+
+  ses.webRequest.onHeadersReceived({ urls: ['*://*/*'] }, (details, callback) => {
+    callback({ responseHeaders: details.responseHeaders });
+    try { addStream(details); } catch { /* ignore */ }
+  });
+
+  attachAdblock(ses);
+  attachMediaProxy(ses);
+
+  // Player audio/video recordings arrive as page downloads
+  ses.on('will-download', (event, item) => {
+    const name = item.getFilename() || '';
+    if (!name.startsWith('bv-rec-')) return;
+    const isVideo = /^bv-rec-video/.test(name);
+    const fmt = recordOutputFormat();
+    try { fs.mkdirSync(settings.outputDir, { recursive: true }); } catch { /* ignore */ }
+
+    // Final format is reserved now; the raw download (MediaRecorder WebM) goes to a temp file when converting
+    const finalPath = nextMediaPath(settings.outputDir, isVideo ? 'video' : 'audio', fmt);
+    const tempPath = fmt === 'webm' ? finalPath : finalPath + '.src.webm';
+    item.setSavePath(tempPath);
+
+    item.once('done', (_e, state) => {
+      if (state !== 'completed') {
+        mainWindow?.webContents.send('record:done', { error: state });
+        return;
+      }
+      const ffmpegBin = FFMPEG_DIR ? path.join(FFMPEG_DIR, 'ffmpeg') : null;
+      const finish = (finalFile) => {
+        mainWindow?.webContents.send('record:done', { path: finalFile, filename: path.basename(finalFile), isVideo });
+      };
+      const cleanup = () => { try { if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath); } catch { /* ignore */ } };
+
+      if (!ffmpegBin) { finish(tempPath); return; }
+
+      const encodeArgs = {
+        mp3: ['-vn', '-c:a', 'libmp3lame', '-b:a', '320k', '-f', 'mp3'],
+        m4a: ['-vn', '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', '-f', 'ipod'],
+        wav: ['-vn', '-c:a', 'pcm_s16le', '-f', 'wav'],
+      };
+
+      let convertArgs = null;
+      if (fmt === 'webm') {
+        // Remux to add a known duration (MediaRecorder writes WebM without duration)
+        convertArgs = ['-y', '-v', 'error', '-i', tempPath, '-c', 'copy', '-f', 'webm', tempPath + '.remux'];
+      } else {
+        convertArgs = ['-y', '-v', 'error', '-i', tempPath, ...encodeArgs[fmt], finalPath + '.conv'];
+      }
+
+      const proc = spawn(ffmpegBin, convertArgs, { stdio: 'ignore' });
+      const outTmp = (fmt === 'webm') ? tempPath + '.remux' : finalPath + '.conv';
+
+      proc.on('error', () => finish(tempPath));
+      proc.on('close', (code) => {
+        try {
+          if (code === 0 && fs.existsSync(outTmp) && fs.statSync(outTmp).size > 1024) {
+            if (fmt === 'webm') {
+              fs.renameSync(outTmp, finalPath);
+              finish(finalPath);
+            } else {
+              fs.renameSync(outTmp, finalPath);
+              cleanup();
+              finish(finalPath);
+            }
+          } else {
+            try { if (fs.existsSync(outTmp)) fs.unlinkSync(outTmp); } catch { /* ignore */ }
+            if (fmt !== 'webm') {
+              // Conversion failed: keep the raw recording as .webm instead of losing it
+              const fallback = finalPath.replace(/\.[^.]+$/, '') + '.webm';
+              try { fs.renameSync(tempPath, fallback); } catch { /* ignore */ }
+              logPlayer(`RECORD_CONVERT_FAIL fmt=${fmt} fallback=${fallback}`);
+              finish(fallback);
+            } else {
+              finish(finalPath);
+            }
+          }
+        } catch {
+          finish(tempPath);
+        }
+      });
+    });
+  });
+}
+
+/* ============================== yt-dlp ============================== */
+
+function baseArgs() {
+  const args = [
+    '--no-playlist',
+    '--no-mtime',
+    '--no-warnings',
+    '--newline',
+    '--socket-timeout', '20',
+    '--retries', '5',
+    '--fragment-retries', '10',
+    '--user-agent', CHROME_UA,
+  ];
+  if (FFMPEG_DIR) args.push('--ffmpeg-location', FFMPEG_DIR);
+  return args;
+}
+
+async function exportCookies(url) {
+  let list = [];
+  try {
+    const ses = session.fromPartition(PARTITION);
+    list = await ses.cookies.get({ url });
+  } catch { return null; }
+  if (!list.length) return null;
+
+  const lines = ['# Netscape HTTP Cookie File', '# Generated automatically by DAVE', ''];
+  let host = '';
+  try { host = new URL(url).hostname; } catch { /* ignore */ }
+
+  for (const c of list) {
+    const value = String(c.value ?? '');
+    const name = String(c.name ?? '');
+    if (!name || /[\t\n\r]/.test(name + value)) continue;
+    if (c.expirationDate && c.expirationDate * 1000 < Date.now()) continue;
+    const domain = c.domain || host;
+    const includeSub = domain.startsWith('.') ? 'TRUE' : 'FALSE';
+    const expiry = c.expirationDate ? Math.floor(c.expirationDate) : 0;
+    lines.push([domain, includeSub, c.path || '/', c.secure ? 'TRUE' : 'FALSE', expiry, name, value].join('\t'));
+  }
+  if (lines.length <= 3) return null;
+
+  const file = path.join(app.getPath('temp'), `bv-cookies-${crypto.randomUUID()}.txt`);
+  await fsp.writeFile(file, lines.join('\n') + '\n', 'utf8');
+  return file;
+}
+
+async function runYtDlpJson(url, pageUrl) {
+  const cookieFile = await exportCookies(url).catch(() => null);
+  return new Promise((resolve, reject) => {
+    const args = [...baseArgs(), '-J', '--skip-download'];
+    if (pageUrl) args.push('--referer', pageUrl);
+    if (cookieFile) args.push('--cookies', cookieFile);
+    args.push('--', url);
+
+    const cleanup = () => { if (cookieFile) fsp.unlink(cookieFile).catch(() => {}); };
+
+    const proc = spawn(YTDLP, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    const timer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* ignore */ } }, 30000);
+
+    proc.stdout.on('data', (d) => { out += d.toString(); if (out.length > 8e6) { try { proc.kill(); } catch { /* ignore */ } } });
+    proc.stderr.on('data', (d) => { err += d.toString(); });
+    proc.on('close', (code) => {
+      clearTimeout(timer);
+      cleanup();
+      if (code !== 0) return reject(new Error((err.split('\n').filter(Boolean).pop() || `yt-dlp exited ${code}`)));
+      try { resolve(JSON.parse(out)); } catch (e) { reject(e); }
+    });
+    proc.on('error', (e) => { clearTimeout(timer); cleanup(); reject(e); });
+  });
+}
+
+function summarizeFormats(info) {
+  const raw = Array.isArray(info.formats) ? info.formats : [];
+  let video = raw.filter((f) => f.vcodec && f.vcodec !== 'none');
+  // Some HLS child playlists lack codec info — use all formats in that case
+  if (!video.length) video = raw.filter((f) => f.protocol && f.protocol !== 'storyboard');
+
+  const byHeight = new Map();
+  for (const f of video) {
+    const h = f.height || 0;
+    const res = typeof f.resolution === 'string' && f.resolution.includes('x') ? f.resolution : '';
+    const key = h || res || f.format_note || f.format_id;
+    const score = (f.tbr || 0) + (f.filesize || f.filesize_approx || 0) / 1e9;
+    const prev = byHeight.get(key);
+    if (!prev || score > prev._score) {
+      byHeight.set(key, {
+        _score: score,
+        id: f.format_id,
+        label: h ? `${h}p` : (res || f.format_note || 'Original quality'),
+        height: h,
+        ext: f.ext,
+        fps: f.fps || 0,
+        tbr: Math.round(f.tbr || 0),
+        size: f.filesize || f.filesize_approx || 0,
+      });
+    }
+  }
+
+  let list = [...byHeight.values()]
+    .sort((a, b) => (b.height - a.height) || (b.tbr - a.tbr))
+    .slice(0, 8)
+    .map(({ _score, ...rest }) => rest);
+
+  // A single format with no quality info = no point in a picker
+  if (list.length === 1 && !list[0].height) list = [];
+
+  const best = raw.find((f) => f.format_id === 'best') || null;
+  return {
+    title: info.title || '',
+    duration: info.duration || 0,
+    extractor: info.extractor_key || '',
+    formats: list,
+    hasAudio: raw.some((f) => f.acodec && f.acodec !== 'none'),
+    best: best ? best.format_id : 'bv*+ba/b',
+    direct: info.url && !info.entries ? info.url : '',
+  };
+}
+
+/* ============================== Downloads ============================== */
+
+const dlEvents = new Map();
+
+function emitDownload(id, payload) {
+  dlEvents.set(id, { ...(dlEvents.get(id) || {}), ...payload });
+  if (dlEvents.size > 200) {
+    const oldest = dlEvents.keys().next().value;
+    if (oldest !== id) dlEvents.delete(oldest);
+  }
+  mainWindow?.webContents.send('download:event', { id, ...payload });
+}
+
+/* ------------------------------ File names ------------------------------ */
+
+// Names reserved for this session so numbers do not collide between parallel downloads
+const reservedNames = new Set();
+
+const videoBase = (n) => `video${String(n).padStart(2, '0')}`;
+
+/** Picks the next video number (video01, video02 ...) from existing and reserved names */
+function reserveVideoBase(dir) {
+  let max = 0;
+  try {
+    for (const entry of fs.readdirSync(dir)) {
+      const m = /^video(\d+)\./i.exec(entry);
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+  } catch { /* ignore */ }
+
+  for (const name of reservedNames) {
+    const m = /^video(\d+)$/i.exec(name);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+
+  let n = max + 1;
+  while (reservedNames.has(videoBase(n))) n += 1;
+  const base = videoBase(n);
+  reservedNames.add(base);
+  return base;
+}
+
+/** Cleans old temporary download folders (e.g. after a previous crash) */
+const RECORD_FORMATS = ['webm', 'mp3', 'm4a', 'wav'];
+
+function recordOutputFormat() {
+  const v = String(settings.recordFormat || 'webm').toLowerCase();
+  return RECORD_FORMATS.includes(v) ? v : 'webm';
+}
+
+function nextMediaPath(dir, prefix, ext) {
+  let max = 0;
+  try {
+    for (const entry of fs.readdirSync(dir)) {
+      const m = new RegExp(`^${prefix}(\\d+)\\.`).exec(entry);
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+  } catch { /* ignore */ }
+  let n = max + 1;
+  let file = path.join(dir, `${prefix}${String(n).padStart(2, '0')}.${ext}`);
+  while (fs.existsSync(file)) {
+    n += 1;
+    file = path.join(dir, `${prefix}${String(n).padStart(2, '0')}.${ext}`);
+  }
+  return file;
+}
+
+function cleanStaleJobs(dir) {
+  try {
+    for (const entry of fs.readdirSync(dir)) {
+      if (!entry.startsWith('.bvtmp-')) continue;
+      const full = path.join(dir, entry);
+      try {
+        if (Date.now() - fs.statSync(full).mtimeMs > 6 * 3600 * 1000) fs.rmSync(full, { recursive: true, force: true });
+      } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+}
+
+async function startDownload({ url, formatId, pageUrl, title, kind }) {
+  if (!url || !/^https?:\/\//i.test(url)) throw new Error('Invalid URL');
+
+  const id = crypto.randomUUID();
+  const cookieFile = await exportCookies(url).catch(() => null);
+  const pathFile = path.join(app.getPath('temp'), `bv-path-${id}.txt`);
+  const titleFile = path.join(app.getPath('temp'), `bv-title-${id}.txt`);
+  const outDir = settings.outputDir;
+
+  try { fs.mkdirSync(outDir, { recursive: true }); } catch { /* ignore */ }
+  cleanStaleJobs(outDir);
+
+  // Download inside a temp folder, then move to the final name — prevents overwriting existing files
+  const jobDir = path.join(outDir, `.bvtmp-${id}`);
+  try { fs.mkdirSync(jobDir, { recursive: true }); } catch { /* ignore */ }
+
+  const args = [
+    ...baseArgs(),
+    '--concurrent-fragments', '8',
+    '--progress-template',
+    'PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes_estimate)s',
+    '--print-to-file', 'after_move:filepath', pathFile,
+    '--print-to-file', 'after_move:title', titleFile,
+    '--merge-output-format', 'mp4',
+    '-o', path.join(jobDir, 'media.%(ext)s'),
+  ];
+  if (formatId) args.push('-f', formatId);
+  else args.push('-f', 'bv*+ba/b');
+  if (pageUrl) args.push('--referer', pageUrl);
+  if (cookieFile) args.push('--cookies', cookieFile);
+  args.push('--', url);
+
+  const proc = spawn(YTDLP, args, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env } });
+  const displayName = reserveVideoBase(outDir);
+  const job = { id, url, title: title || '', displayName, proc, cookieFile, pathFile, startedAt: Date.now(), status: 'starting' };
+  downloads.set(id, job);
+
+  emitDownload(id, { status: 'starting', title: displayName, url });
+
+  let stderr = '';
+  let buffer = '';
+
+  proc.stdout.on('data', (chunk) => {
+    buffer += chunk.toString();
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+    for (const line of lines) {
+      const text = line.trim();
+      if (!text) continue;
+
+      if (text.startsWith('PROG|')) {
+        const [, pct, speed, eta, done, total] = text.split('|');
+        const percent = parseFloat(String(pct).replace('%', '').trim());
+        emitDownload(id, {
+          status: 'downloading',
+          percent: Number.isFinite(percent) ? percent : 0,
+          speed: (speed || '').trim(),
+          eta: (eta || '').trim(),
+          downloaded: Number(done) || 0,
+          total: Number(total) || 0,
+        });
+      } else if (text.includes('Destination:')) {
+        const name = text.split('Destination:').pop().trim();
+        const ext = path.extname(name) || '.mp4';
+        // Temp name inside the work folder is never shown to the user
+        const shown = `${job.displayName || 'video'}${ext}`;
+        emitDownload(id, { status: 'downloading', filename: shown });
+      } else if (text.includes('[Merger]') || text.includes('[FixupM3u8]')) {
+        emitDownload(id, { status: 'merging' });
+      }
+    }
+  });
+
+  proc.stderr.on('data', (d) => { stderr += d.toString(); if (stderr.length > 20000) stderr = stderr.slice(-20000); });
+
+  proc.on('close', async (code) => {
+    let finalPath = '';
+    let ytTitle = '';
+    try { finalPath = (await fsp.readFile(pathFile, 'utf8')).trim(); } catch { /* ignore */ }
+    try { ytTitle = (await fsp.readFile(titleFile, 'utf8')).trim(); } catch { /* ignore */ }
+    try { await fsp.unlink(pathFile); } catch { /* ignore */ }
+    try { await fsp.unlink(titleFile); } catch { /* ignore */ }
+    if (cookieFile) { try { await fsp.unlink(cookieFile); } catch { /* ignore */ } }
+
+    let renamed = '';
+    if (code === 0 && finalPath && fs.existsSync(finalPath)) {
+      try {
+        const ext = (path.extname(finalPath) || '.mp4').replace(/^\./, '');
+        let base = job.displayName || reserveVideoBase(outDir);
+        // If the file exists now (e.g. created manually), take the next number
+        while (fs.existsSync(path.join(outDir, `${base}.${ext}`))) {
+          reservedNames.delete(base);
+          base = reserveVideoBase(outDir);
+        }
+        const dest = path.join(outDir, `${base}.${ext}`);
+        await fsp.rename(finalPath, dest);
+        renamed = dest;
+        finalPath = dest;
+      } catch {
+        try {
+          const dest = path.join(outDir, `${job.displayName || reserveVideoBase(outDir)}${path.extname(finalPath) || '.mp4'}`);
+          await fsp.rename(finalPath, dest);
+          renamed = dest;
+          finalPath = dest;
+        } catch { /* ignore */ }
+      }
+    }
+    reservedNames.delete(job.displayName);
+
+    if (fs.existsSync(jobDir)) {
+      try { fs.rmSync(jobDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+
+    if (code === 0 && finalPath) {
+      job.status = 'done';
+      emitDownload(id, { status: 'done', percent: 100, path: finalPath, filename: path.basename(renamed || finalPath) });
+      const history = readHistory();
+      history.unshift({
+        id,
+        title: job.title || ytTitle || path.basename(renamed || finalPath),
+        filename: path.basename(renamed || finalPath),
+        path: finalPath,
+        url,
+        kind: kind || '',
+        at: Date.now(),
+      });
+      writeHistory(history);
+    } else if (job.cancelled) {
+      emitDownload(id, { status: 'cancelled' });
+    } else {
+      job.status = 'error';
+      const msg = stderr.split('\n').filter((l) => l.trim() && !l.includes('WARNING')).pop()
+        || `Download failed (code ${code})`;
+      emitDownload(id, { status: 'error', message: msg.replace(/^ERROR:\s*/, '') });
+    }
+    downloads.delete(id);
+  });
+
+  proc.on('error', async (e) => {
+    const missing = e && e.code === 'ENOENT';
+    emitDownload(id, {
+      status: 'error',
+      message: missing ? 'yt-dlp is missing — rebuild the package or install it' : String(e && e.message || e),
+    });
+    reservedNames.delete(job.displayName);
+    downloads.delete(id);
+    if (cookieFile) { try { await fsp.unlink(cookieFile); } catch { /* ignore */ } }
+    try { await fsp.unlink(pathFile); } catch { /* ignore */ }
+    try { await fsp.unlink(titleFile); } catch { /* ignore */ }
+    try { fs.rmSync(jobDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  });
+
+  return { id };
+}
+
+/* ============================== Window ============================== */
+
+/* ============================== Copy & paste ============================== */
+
+function playerUrlFor(srcUrl, refUrl) {
+  let type = 'file';
+  if (/\.m3u8(\?|#|$)/i.test(srcUrl)) type = 'hls';
+  else if (/\.mpd(\?|#|$)/i.test(srcUrl)) type = 'dash';
+  const url = new URL('file://' + path.join(UI_DIR, 'player.html'));
+  url.searchParams.set('src', srcUrl);
+  url.searchParams.set('type', type);
+  url.searchParams.set('ref', refUrl || '');
+  url.searchParams.set('t', MEDIA_TOKEN);
+  return url.href;
+}
+
+function attachEditing(contents) {
+  // Copy/paste shortcuts work even without a menu bar
+  contents.on('before-input-event', (event, input) => {
+    if (!(input.control || input.meta) || input.type !== 'keyDown') return;
+    const key = String(input.key || '').toLowerCase();
+    if (key === 'c') { contents.copy(); event.preventDefault(); }
+    else if (key === 'v') { contents.paste(); event.preventDefault(); }
+    else if (key === 'x') { contents.cut(); event.preventDefault(); }
+    else if (key === 'a') { contents.selectAll(); event.preventDefault(); }
+  });
+
+  contents.on('context-menu', (_event, params) => {
+    const template = [];
+    const hasSelection = Boolean(params.selectionText && params.selectionText.trim());
+    const win = BrowserWindow.fromWebContents(contents) || mainWindow;
+
+    if (params.isEditable) {
+      template.push(
+        { label: t('menu.undo'), role: 'undo', enabled: params.editFlags.canUndo },
+        { label: t('menu.redo'), role: 'redo', enabled: params.editFlags.canRedo },
+        { type: 'separator' },
+        { label: t('menu.cut'), role: 'cut', enabled: params.editFlags.canCut },
+        { label: t('menu.copy'), role: 'copy', enabled: params.editFlags.canCopy },
+        { label: t('menu.paste'), role: 'paste', enabled: params.editFlags.canPaste },
+        { type: 'separator' },
+        { label: t('menu.selectAll'), role: 'selectAll' },
+      );
+    } else if (hasSelection) {
+      template.push(
+        { label: t('menu.copy'), role: 'copy' },
+        {
+          label: t('menu.searchWeb'),
+          click: () => mainWindow?.webContents.send('nav:open', `https://www.google.com/search?q=${encodeURIComponent(params.selectionText.trim())}`),
+        },
+      );
+    }
+
+    if (params.linkURL && /^https?:/i.test(params.linkURL)) {
+      if (template.length) template.push({ type: 'separator' });
+      template.push(
+        { label: t('menu.openLink'), click: () => mainWindow?.webContents.send('nav:open', params.linkURL) },
+        { label: t('menu.copyLink'), click: () => clipboard.writeText(params.linkURL) },
+        { label: t('menu.openExternal'), click: () => shell.openExternal(params.linkURL) },
+      );
+    }
+
+    if (params.srcURL && (params.mediaType === 'video' || params.mediaType === 'audio')) {
+      if (template.length) template.push({ type: 'separator' });
+      template.push(
+        { label: t('menu.openPlayer'), click: () => mainWindow?.webContents.send('nav:open', playerUrlFor(params.srcURL, params.pageURL)) },
+        { label: t('menu.copyMediaUrl'), click: () => clipboard.writeText(params.srcURL) },
+        { label: t('menu.downloadFile'), click: () => mainWindow?.webContents.send('download:quick', { url: params.srcURL, pageUrl: params.pageURL }) },
+      );
+    }
+
+    if (params.srcURL && params.mediaType === 'image') {
+      if (template.length) template.push({ type: 'separator' });
+      template.push(
+        { label: t('menu.copyImageUrl'), click: () => clipboard.writeText(params.srcURL) },
+        { label: t('menu.saveImage'), click: () => contents.downloadURL(params.srcURL) },
+      );
+    }
+
+    if (!template.length) {
+      template.push(
+        { label: t('menu.back'), click: () => contents.goBack(), enabled: contents.canGoBack() },
+        { label: t('menu.forward'), click: () => contents.goForward(), enabled: contents.canGoForward() },
+        { label: t('menu.reload'), click: () => contents.reload() },
+        { label: t('menu.hardReload'), click: () => contents.reloadIgnoringCache() },
+      );
+    }
+
+    if (params.pageURL) {
+      if (template.length) template.push({ type: 'separator' });
+      template.push({ label: t('menu.copyPageUrl'), click: () => clipboard.writeText(params.pageURL) });
+    }
+
+    Menu.buildFromTemplate(template).popup({ window: win });
+  });
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1320,
+    height: 880,
+    minWidth: 1240,
+    minHeight: 720,
+    show: false,
+    backgroundColor: '#0a0e15',
+    autoHideMenuBar: true,
+    title: 'DAVE',
+    icon: path.join(APP_ROOT, 'build', 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      webviewTag: true,
+      plugins: true,
+      spellcheck: false,
+      backgroundThrottling: false,
+    },
+  });
+
+  if (process.env.BV_DEBUG === '1') {
+    mainWindow.webContents.on('console-message', (...a) => {
+      const msg = typeof a[2] === 'string' ? a[2] : (a[1] && a[1].message);
+      if (msg) console.log('RENDERER:', msg);
+    });
+  }
+
+  mainWindow.loadFile(path.join(UI_DIR, 'index.html'));
+
+  mainWindow.once('ready-to-show', () => mainWindow.show());
+
+  mainWindow.webContents.on('did-attach-webview', (_e, guest) => {
+    guest.on('did-start-navigation', (_ev, url, isInPlace, isMainFrame) => {
+      if (!isMainFrame || isInPlace) return;
+      adblockState.blocked = 0;
+      pushAdblockStats();
+    });
+    guest.on('console-message', (_ev, ...a) => {
+      const msg = (a[0] && typeof a[0] === 'object' && typeof a[0].message === 'string')
+        ? a[0].message
+        : (typeof a[1] === 'string' ? a[1] : (typeof a[0] === 'string' ? a[0] : ''));
+      if (msg && String(msg).startsWith('[bv-rec]')) logPlayer(String(msg));
+    });
+    guest.on('dom-ready', () => {
+      if (!adblockState.enabled || !cosmeticCss) return;
+      guest.insertCSS(cosmeticCss).catch(() => {});
+    });
+    guest.setWindowOpenHandler(({ url }) => {
+      const current = guest.getURL();
+      if (process.env.BV_DEBUG === '1') console.log('POPUP:', url, '| from:', current);
+      // Same-site window = usually the video player → open in the same tab
+      if (sameSite(current, url)) {
+        mainWindow?.webContents.send('nav:open', url);
+      } else {
+        // Other-site window = popunder ad → blocked
+        popupsBlocked += 1;
+        mainWindow?.webContents.send('popup:blocked', { url, from: current });
+      }
+      return { action: 'deny' };
+    });
+    guest.on('enter-html-full-screen', () => mainWindow?.setFullScreen(true));
+    guest.on('leave-html-full-screen', () => mainWindow?.setFullScreen(false));
+    guest.on('render-process-gone', () => {
+      mainWindow?.webContents.send('guest:crashed');
+    });
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('render-process-gone', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.reload();
+  });
+
+  mainWindow.on('closed', () => { mainWindow = null; });
+}
+
+/* ============================== IPC ============================== */
+
+function registerIpc() {
+  /* ------------------------------ Bookmarks ------------------------------ */
+
+  ipcMain.handle('bookmarks:list', () => readBookmarks());
+
+  ipcMain.handle('bookmarks:toggle', (_e, payload = {}) => {
+    const url = String(payload.url || '').trim();
+    if (!/^https?:/i.test(url)) return { ok: false, added: false, list: readBookmarks() };
+    const list = readBookmarks();
+    const idx = list.findIndex((b) => b.url === url);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+      writeBookmarks(list);
+      return { ok: true, added: false, list };
+    }
+    const title = String(payload.title || '').replace(/\s+/g, ' ').trim().slice(0, 120)
+      || (() => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; } })();
+    list.unshift({ id: crypto.randomUUID(), url, title, addedAt: Date.now() });
+    writeBookmarks(list);
+    return { ok: true, added: true, list };
+  });
+
+  ipcMain.handle('bookmarks:remove', (_e, id) => {
+    const list = readBookmarks().filter((b) => b.id !== id);
+    writeBookmarks(list);
+    return list;
+  });
+
+  ipcMain.handle('bookmarks:update', (_e, { id, title } = {}) => {
+    const list = readBookmarks();
+    const item = list.find((b) => b.id === id);
+    if (item && typeof title === 'string') {
+      item.title = title.replace(/\s+/g, ' ').trim().slice(0, 120) || item.title;
+      writeBookmarks(list);
+    }
+    return list;
+  });
+
+  ipcMain.handle('bookmarks:clear', () => { writeBookmarks([]); return []; });
+
+  ipcMain.handle('adblock:state', () => ({
+    enabled: adblockState.enabled,
+    blocked: adblockState.blocked,
+    available: Boolean(adblockState.engine),
+    reason: adblockState.reason,
+  }));
+
+  ipcMain.handle('adblock:toggle', () => {
+    adblockState.enabled = !adblockState.enabled;
+    settings.adblock = adblockState.enabled;
+    saveSettings();
+    if (!adblockState.enabled) adblockState.blocked = 0;
+    pushAdblockStats();
+    return {
+      enabled: adblockState.enabled,
+      blocked: adblockState.blocked,
+      available: Boolean(adblockState.engine),
+      reason: adblockState.reason,
+    };
+  });
+
+  ipcMain.handle('player:token', () => MEDIA_TOKEN);
+
+  /* ------------------------------ Maintenance / cache ------------------------------ */
+
+  const runFfmpeg = (bin, args) => new Promise((resolve) => {
+    const proc = spawn(bin, args, { stdio: 'ignore' });
+    proc.on('error', () => resolve(false));
+    proc.on('close', (code) => resolve(code === 0));
+  });
+
+  const mediaDuration = (bin, file) => new Promise((resolve) => {
+    const proc = spawn(bin, ['-hide_banner', '-i', file]);
+    let err = '';
+    proc.stderr.on('data', (d) => { err += d; });
+    proc.on('error', () => resolve(0));
+    proc.on('close', () => {
+      const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(err);
+      resolve(m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : 0);
+    });
+  });
+
+  ipcMain.handle('record:segments', (_e, payload = {}) => {
+    try {
+      const file = String(payload.path || '');
+      const boundaries = Array.isArray(payload.boundaries) ? payload.boundaries : [];
+      if (!file || !fs.existsSync(file)) return false;
+      fs.writeFileSync(file + '.segments.json', JSON.stringify({ file, boundaries, duration: payload.duration || 0 }, null, 2));
+      logPlayer(`RECORD_SEGMENTS file=${path.basename(file)} boundaries=${boundaries.join(',')}`);
+      return true;
+    } catch { return false; }
+  });
+
+  ipcMain.handle('record:split', async (_e, payload = {}) => {
+    try {
+      const file = String(payload.path || '');
+      const raw = Array.isArray(payload.boundaries) ? payload.boundaries : [];
+      if (!file || !fs.existsSync(file) || raw.length === 0) return { ok: false };
+      // Auto-split is optional and off by default (approximate position)
+      if (settings.splitRecordings !== true) return { ok: false, skipped: true };
+      const bin = FFMPEG_DIR ? path.join(FFMPEG_DIR, 'ffmpeg') : null;
+      if (!bin) return { ok: false };
+
+      const duration = await mediaDuration(bin, file);
+      if (!(duration > 1)) return { ok: false };
+
+      const cuts = raw
+        .map(Number)
+        .filter((t) => Number.isFinite(t) && t > 0.8 && t < duration - 0.8)
+        .sort((a, b) => a - b)
+        .filter((t, i, arr) => i === 0 || t - arr[i - 1] > 0.8);
+      if (cuts.length === 0) return { ok: false };
+
+      const ext = path.extname(file) || '.webm';
+      const base = file.slice(0, -ext.length);
+      const edges = [0, ...cuts, duration];
+      const files = [];
+
+      for (let i = 0; i < edges.length - 1; i += 1) {
+        const out = `${base}-${i + 1}${ext}`;
+        const dur = edges[i + 1] - edges[i];
+        // Stream copy, no re-encoding (Opus/WebM)
+        // Important: -ss after -i — with WebM/Opus, seeking before -i produces a corrupt file
+        const done = await runFfmpeg(bin, ['-y', '-v', 'error', '-i', file, '-ss', String(edges[i]), '-t', String(dur), '-c', 'copy', out]);
+        if (done && fs.existsSync(out) && fs.statSync(out).size > 512) files.push(out);
+      }
+
+      logPlayer(`RECORD_SPLIT file=${path.basename(file)} cuts=${cuts.length} parts=${files.length}`);
+      return { ok: files.length > 1, files };
+    } catch (err) {
+      return { ok: false, error: String(err && err.message) };
+    }
+  });
+
+  ipcMain.handle('cache:clear', async (_e, opts = {}) => {
+    const withCookies = Boolean(opts && opts.cookies);
+    const sessions = [session.fromPartition(PARTITION), session.defaultSession];
+    let ok = true;
+    for (const ses of sessions) {
+      try {
+        await ses.clearCache();
+        try { await ses.clearCodeCaches({}); } catch { /* unsupported in some versions */ }
+        try { await ses.clearHostResolverCache(); } catch { /* ignore */ }
+        if (withCookies) {
+          await ses.clearStorageData({
+            storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers', 'cachestorage', 'shadercache', 'websql'],
+          });
+        }
+      } catch { ok = false; }
+    }
+    logPlayer(`CACHE_CLEAR cookies=${withCookies} ok=${ok}`);
+    return { ok, cookies: withCookies };
+  });
+
+  ipcMain.handle('streams:list', () => [...streams.values()]);
+  ipcMain.handle('streams:clear', () => { streams.clear(); variantIndex.clear(); stats.segments = 0; return true; });
+
+  ipcMain.handle('streams:restore', (_e, pageUrl) => restoreStreams(String(pageUrl || '')));
+
+  ipcMain.handle('streams:remove', (_e, ids) => {
+    for (const id of Array.isArray(ids) ? ids : []) {
+      const item = streams.get(id);
+      if (!item) continue;
+      variantIndex.delete(item.url);
+      for (const [childUrl, masterId] of [...variantIndex.entries()]) {
+        if (masterId === id) variantIndex.delete(childUrl);
+      }
+      streams.delete(id);
+    }
+    return true;
+  });
+
+  ipcMain.handle('stream:formats', async (_e, { url, pageUrl }) => {
+    try {
+      const info = await runYtDlpJson(url, pageUrl);
+      if (process.env.BV_DEBUG === '1') console.log('FORMATS_OK', url.slice(0, 80), (info.formats || []).length);
+      return { ok: true, data: summarizeFormats(info) };
+    } catch (e) {
+      if (process.env.BV_DEBUG === '1') console.log('FORMATS_FAIL', url.slice(0, 80), String(e && e.message || e));
+      return { ok: false, error: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('download:start', async (_e, opts) => {
+    try {
+      const { id } = await startDownload(opts);
+      return { ok: true, id };
+    } catch (e) {
+      return { ok: false, error: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('download:cancel', (_e, id) => {
+    const job = downloads.get(id);
+    if (!job) return false;
+    job.cancelled = true;
+    try { job.proc.kill('SIGINT'); } catch { /* ignore */ }
+    setTimeout(() => { try { if (!job.proc.killed) job.proc.kill('SIGKILL'); } catch { /* ignore */ } }, 4000);
+    return true;
+  });
+
+  ipcMain.handle('downloads:active', () => [...downloads.values()].map((j) => ({
+    id: j.id, url: j.url, title: j.title, status: j.status, startedAt: j.startedAt,
+  })));
+  ipcMain.handle('downloads:history', () => readHistory());
+  ipcMain.handle('downloads:clear-history', () => { writeHistory([]); return true; });
+
+  ipcMain.handle('shell:open-folder', (_e, filePath) => {
+    if (filePath) shell.showItemInFolder(filePath);
+    else shell.openPath(settings.outputDir);
+    return true;
+  });
+  ipcMain.handle('shell:open-external', (_e, url) => {
+    if (/^https?:/i.test(url)) shell.openExternal(url);
+    return true;
+  });
+
+  ipcMain.handle('settings:get', () => ({
+    ...settings,
+    ytdlp: YTDLP,
+    ffmpeg: FFMPEG_DIR ? path.join(FFMPEG_DIR, 'ffmpeg') : 'ffmpeg (system)',
+    version: app.getVersion(),
+    bundled: fileExists(path.join(BIN_DIR, 'yt-dlp')),
+  }));
+
+  ipcMain.handle('settings:set', (_e, patch) => {
+    if (patch && typeof patch === 'object') {
+      if (typeof patch.outputDir === 'string' && patch.outputDir.trim()) settings.outputDir = patch.outputDir.trim();
+      if (typeof patch.quality === 'string') settings.quality = patch.quality;
+      if (typeof patch.autoSniff === 'boolean') settings.autoSniff = patch.autoSniff;
+      if (typeof patch.adblock === 'boolean') {
+        settings.adblock = patch.adblock;
+        adblockState.enabled = patch.adblock;
+        if (!patch.adblock) adblockState.blocked = 0;
+        pushAdblockStats();
+      }
+      if (typeof patch.splitRecordings === 'boolean') settings.splitRecordings = patch.splitRecordings;
+      if (typeof patch.recordFormat === 'string' && RECORD_FORMATS.includes(patch.recordFormat)) {
+        settings.recordFormat = patch.recordFormat;
+      }
+      if (patch.lang === 'ar' || patch.lang === 'en') settings.lang = patch.lang;
+      saveSettings();
+      try { fs.mkdirSync(settings.outputDir, { recursive: true }); } catch { /* ignore */ }
+    }
+    return true;
+  });
+
+  ipcMain.handle('dialog:choose-folder', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: t('dialog.chooseFolder'),
+      defaultPath: settings.outputDir,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths[0]) return { ok: false };
+    settings.outputDir = res.filePaths[0];
+    saveSettings();
+    return { ok: true, dir: settings.outputDir };
+  });
+}
+
+/* ============================== Self-test modes ============================== */
+
+async function runSelfTest(fileUrl) {
+  attachSniffer();
+  const win = new BrowserWindow({
+    width: 1000, height: 700, show: false,
+    webPreferences: { partition: PARTITION, sandbox: false, backgroundThrottling: false },
+  });
+
+  await win.loadFile(path.join(APP_ROOT, 'test', 'selftest.html'));
+  await new Promise((r) => setTimeout(r, 14000));
+
+  let probe = {};
+  try {
+    probe = await win.webContents.executeJavaScript('window.__probe ? window.__probe() : {}');
+  } catch (e) { probe = { error: String(e) }; }
+
+  const found = [...streams.values()].map((s) => ({ kind: s.kind, host: s.host, url: s.url.slice(0, 120) }));
+  const hls = found.filter((s) => s.kind === 'hls');
+  const result = {
+    ok: hls.length > 0 && probe.playing === true,
+    streams: found,
+    segments: stats.segments,
+    probe,
+  };
+  console.log('SELFTEST_RESULT:' + JSON.stringify(result));
+  win.destroy();
+  app.exit(result.ok ? 0 : 1);
+}
+
+async function runScreenshot(outPath) {
+  attachSniffer();
+  createWindow();
+  await new Promise((r) => setTimeout(r, 2500));
+
+  const shotPlayer = process.argv.includes('--shot-player');
+  const demoPage = shotPlayer
+    ? 'file://' + path.join(UI_DIR, 'player.html')
+      + '?src=' + encodeURIComponent('https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8')
+      + '&type=hls&ref=' + encodeURIComponent('https://example.com/')
+      + '&title=' + encodeURIComponent('Demo video — clean view')
+      + '&t=' + MEDIA_TOKEN
+    : 'file://' + path.join(APP_ROOT, 'test', 'selftest.html');
+
+  const shotStart = process.argv.includes('--shot-start');
+  if (!shotStart) {
+    try {
+      await mainWindow.webContents.executeJavaScript(
+        `document.getElementById('view').loadURL(${JSON.stringify(demoPage)})`
+      );
+    } catch { /* ignore */ }
+  }
+  if (shotStart) await new Promise((r) => setTimeout(r, 1500));
+
+  await new Promise((r) => setTimeout(r, 9000));
+
+  const navArg = process.argv.find((a) => a.startsWith('--shot-nav='));
+  if (navArg) {
+    try {
+      await mainWindow.webContents.executeJavaScript(
+        `document.getElementById('view').loadURL(${JSON.stringify(navArg.slice('--shot-nav='.length))})`
+      );
+    } catch { /* ignore */ }
+    await new Promise((r) => setTimeout(r, 3500));
+  }
+
+  if (process.argv.includes('--shot-settings')) {
+    try {
+      await mainWindow.webContents.executeJavaScript("document.getElementById('btn-settings').click(); true");
+      await new Promise((r) => setTimeout(r, 1800));
+    } catch { /* ignore */ }
+  }
+
+  if (shotPlayer) {
+    // Player screenshot: pause the video briefly so the title bar shows
+    try {
+      const shotGuest = webContents.getAllWebContents().find((w) => w.getType() === 'webview');
+      if (shotGuest) await shotGuest.executeJavaScript('const v=document.querySelector("video"); v && v.pause(); true');
+    } catch { /* ignore */ }
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  await new Promise((r) => setTimeout(r, 6000));
+
+  if (process.env.BV_DEBUG === '1') {
+    try {
+      const dump = await mainWindow.webContents.executeJavaScript(
+        "Array.from(document.querySelectorAll('select.quality')).map(s => ({dis: s.disabled, opts: Array.from(s.options).map(o => o.textContent), val: s.value}))"
+      );
+      console.log('SELECTS:' + JSON.stringify(dump));
+    } catch (e) { console.log('SELECTS_ERR', String(e)); }
+  }
+
+  const img = await mainWindow.webContents.capturePage();
+  await fsp.writeFile(outPath, img.toPNG());
+  console.log('SHOT_OK:' + outPath);
+  app.exit(0);
+}
+
+async function runDownloadTest(url) {
+  attachSniffer();
+  createWindow();
+  await new Promise((r) => setTimeout(r, 1500));
+
+  const titleArg = process.argv.find((a) => a.startsWith('--title='));
+  const testTitle = titleArg ? titleArg.slice('--title='.length) : 'Download test';
+  const { id } = await startDownload({ url, formatId: 'worst', title: testTitle });
+  const deadline = Date.now() + 180000;
+
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 500));
+    const ev = dlEvents.get(id);
+    if (ev && ['done', 'error', 'cancelled'].includes(ev.status)) {
+      console.log('DL_RESULT:' + JSON.stringify(ev));
+      app.exit(ev.status === 'done' ? 0 : 1);
+      return;
+    }
+  }
+  console.log('DL_RESULT:{"status":"timeout"}');
+  app.exit(1);
+}
+
+async function runAdblockTest() {
+  attachSniffer();
+  createWindow();
+  await new Promise((r) => setTimeout(r, 3500)); // wait for the engine to load
+
+  const page = 'file://' + path.join(APP_ROOT, 'test', 'ads.html');
+  try {
+    await mainWindow.webContents.executeJavaScript(
+      `document.getElementById('view').loadURL(${JSON.stringify(page)})`
+    );
+  } catch { /* ignore */ }
+
+  await new Promise((r) => setTimeout(r, 6000));
+
+  let media = null;
+  try {
+    const guest = webContents.getAllWebContents().find((w) => w.getType() === 'webview');
+    if (guest) media = await guest.executeJavaScript('window.__media || null');
+  } catch { /* ignore */ }
+
+  const blockedBefore = adblockState.blocked;
+
+  // Toolbar button test: must actually flip the state
+  let toggled = null;
+  try {
+    await mainWindow.webContents.executeJavaScript("document.getElementById('btn-adblock').click()");
+    await new Promise((r) => setTimeout(r, 400));
+    toggled = adblockState.enabled;
+    await mainWindow.webContents.executeJavaScript("document.getElementById('btn-adblock').click()");
+    await new Promise((r) => setTimeout(r, 300));
+  } catch { /* ignore */ }
+
+  const result = {
+    ok: blockedBefore >= 3 && String(media).startsWith('ok') && toggled === false,
+    blocked: blockedBefore,
+    engine: Boolean(adblockState.engine),
+    reason: adblockState.reason,
+    media,
+    toggled,
+  };
+  console.log('ADBLOCK_RESULT:' + JSON.stringify(result));
+  app.exit(result.ok ? 0 : 1);
+}
+
+async function runPersistTest() {
+  attachSniffer();
+  createWindow();
+  await new Promise((r) => setTimeout(r, 2000));
+
+  const view = (code, gesture = false) => mainWindow.webContents.executeJavaScript(code, gesture);
+  const go = 'document.getElementById("view").loadURL(';
+
+  await view(`${go}${JSON.stringify('file://' + path.join(APP_ROOT, 'test', 'selftest.html'))})`);
+  await new Promise((r) => setTimeout(r, 10000));
+  const before = streams.size;
+
+  // Try opening an ad window from another site (with a user gesture so Chromium does not block it)
+  const guest = webContents.getAllWebContents().find((w) => w.getType() === 'webview');
+  if (guest) {
+    try { await guest.executeJavaScript("window.open('https://ads.doubleclick.net/popunder','_blank')", true); } catch { /* ignore */ }
+  }
+  await new Promise((r) => setTimeout(r, 800));
+
+  // Simulate an ad redirect: navigate to another page
+  await view(`${go}${JSON.stringify('file://' + path.join(APP_ROOT, 'test', 'ads.html'))})`);
+  await new Promise((r) => setTimeout(r, 4000));
+  const after = streams.size;
+
+  const result = { ok: before > 0 && after >= before && popupsBlocked > 0, before, after, popups: popupsBlocked };
+  console.log('PERSIST_RESULT:' + JSON.stringify(result));
+  app.exit(result.ok ? 0 : 1);
+}
+
+async function runPlayerTest() {
+  attachSniffer();
+  createWindow();
+  await new Promise((r) => setTimeout(r, 2000));
+
+  const streamUrl = process.env.BV_PLAYER_SRC || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8';
+  const playerType = process.env.BV_PLAYER_TYPE || 'hls';
+  const playerRef = process.env.BV_PLAYER_REF || 'https://example.com/';
+  const playerUrl = 'file://' + path.join(UI_DIR, 'player.html')
+    + `?src=${encodeURIComponent(streamUrl)}&type=${encodeURIComponent(playerType)}&ref=${encodeURIComponent(playerRef)}`
+    + `&title=${encodeURIComponent('Player test')}&t=${MEDIA_TOKEN}`;
+
+  await mainWindow.webContents.executeJavaScript(
+    `document.getElementById('view').loadURL(${JSON.stringify(playerUrl)})`
+  );
+  await new Promise((r) => setTimeout(r, 12000));
+
+  let probe = {};
+  try {
+    const guest = webContents.getAllWebContents().find((w) => w.getType() === 'webview');
+    probe = await guest.executeJavaScript(`(async () => {
+      const v = document.querySelector('video');
+      if (!v) return { readyState: -1 };
+      const before = { src: String(v.currentSrc).slice(0, 24), readyState: v.readyState };
+      v.currentTime = 6;
+      await new Promise((r) => setTimeout(r, 1500));
+      return {
+        ...before,
+        playing: !v.paused && v.currentTime > 0,
+        time: Math.round(v.currentTime * 10) / 10,
+        width: v.videoWidth,
+        height: v.videoHeight,
+        duration: Math.round(v.duration),
+        seekable: v.seekable.length ? Math.round(v.seekable.end(0)) : 0,
+        errorCode: v.error ? v.error.code : 0,
+        message: document.getElementById('msg').classList.contains('show')
+          ? document.getElementById('msg-title').textContent : '',
+      };
+    })()`);
+  } catch (e) { probe = { error: String(e) }; }
+
+  const result = { ok: probe.playing === true && probe.width > 0, probe };
+  console.log('PLAYER_RESULT:' + JSON.stringify(result));
+  app.exit(result.ok ? 0 : 1);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function runUiTest() {
+  attachSniffer();
+  createWindow();
+  await sleep(1800);
+  const ui = (code) => mainWindow.webContents.executeJavaScript(code, true);
+
+  const before = adblockState.enabled;
+  await ui("document.getElementById('btn-adblock').click()");
+  await sleep(900);
+  const mid = adblockState.enabled;
+  await ui("document.getElementById('btn-adblock').click()");
+  await sleep(900);
+  const after = adblockState.enabled;
+
+  let cacheOk = null;
+  try {
+    cacheOk = await ui("window.blobVideo.clearCache({ cookies: false }).then(r => r.ok === true)");
+  } catch { cacheOk = false; }
+
+  const splitBefore = await ui("document.getElementById('btn-split-toggle').getAttribute('aria-pressed')");
+  await ui("document.getElementById('btn-split-toggle').click()");
+  await sleep(400);
+  const splitMid = await ui("document.getElementById('btn-split-toggle').getAttribute('aria-pressed')");
+  const splitMidSaved = await ui("window.blobVideo.getSettings().then(s => s.splitRecordings === true)");
+  await ui("document.getElementById('btn-split-toggle').click()");
+  await sleep(400);
+  const splitAfter = await ui("document.getElementById('btn-split-toggle').getAttribute('aria-pressed')");
+  const splitAfterSaved = await ui("window.blobVideo.getSettings().then(s => s.splitRecordings === " + (splitBefore === 'true' ? 'true' : 'false') + ")");
+  const splitOk = splitBefore !== splitMid && splitAfter === splitBefore && splitMidSaved === (splitMid === 'true') && splitAfterSaved === true;
+
+  const formatBefore = await ui("document.getElementById('record-format').value");
+  await ui(`(() => { const s = document.getElementById('record-format'); s.value = 'mp3'; s.dispatchEvent(new Event('change')); return true; })()`);
+  await sleep(400);
+  const formatSaved = await ui("window.blobVideo.getSettings().then(s => s.recordFormat === 'mp3')");
+  await ui(`(() => { const s = document.getElementById('record-format'); s.value = ${JSON.stringify(formatBefore)}; s.dispatchEvent(new Event('change')); return true; })()`);
+  await sleep(400);
+  const formatBack = await ui(`window.blobVideo.getSettings().then(s => s.recordFormat === ${JSON.stringify(formatBefore)})`);
+  const formatOk = formatSaved === true && formatBack === true;
+
+  const hasCard = await ui("Boolean(document.querySelector('.card'))");
+  const watchOk = hasCard ? await ui(`(async () => {
+    const btn = document.querySelector('.card .btn.watch');
+    if (!btn) return false;
+    const view = document.getElementById('view');
+    btn.click();
+    await new Promise((r) => setTimeout(r, 1500));
+    return view.getURL().includes('player.html');
+  })()`) : true;
+
+  const sidebarOk = await ui("Boolean(document.getElementById('sidebar') && document.getElementById('stream-list') && document.getElementById('dl-list'))");
+
+  console.log('UI_RESULT:' + JSON.stringify({
+    ok: mid === !before && after === before && watchOk === true && cacheOk === true && sidebarOk === true && splitOk === true && formatOk === true,
+    before, mid, after, watchOk, cacheOk, sidebarOk, splitOk, formatOk, formatBefore, formatSaved, formatBack, splitBefore, splitMid, splitAfter, splitMidSaved, splitAfterSaved,
+  }));
+  app.exit(0);
+}
+
+async function runProxyDebug() {
+  attachSniffer();
+  createWindow();
+  await sleep(1500);
+  const ses = session.fromPartition(PARTITION);
+  const targets = [
+    'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+    'https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_1MB.mp4',
+    'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js',
+    'https://serv-stream-cdn25.cdn-video.xyz/hls2/01/00083/zukeudoxva78_n/index-v1-a1.m3u8?t=rF5XTMXefPl8cNTD2PDENsSjrz6m0iHht',
+    'https://serv-stream-cdn25.cdn-video.xyz/hls2/01/00083/zukeudoxva78_n/seg-1-v1-a1.ts?t=rF5XTMXefPl8cNTD2PDENsSjrz6m0iHht',
+    'https://serv-stream-cdn25.cdn-video.xyz/hls2/01/00083/zukeudoxva78_n/seg-1-v1-a1.ts',
+    // Redirect to an ad domain (to see whether blocking works after a redirect)
+    'https://httpbin.org/redirect-to?url=https%3A%2F%2Fpagead2.googlesyndication.com%2Fpagead%2Fjs%2Fadsbygoogle.js',
+  ];
+  const out = { enabledAtStart: adblockState.enabled, engine: Boolean(adblockState.engine) };
+  for (const on of [true, false]) {
+    adblockState.enabled = on;
+    await sleep(300);
+    for (const t of targets) {
+      const key = `${on ? 'adON' : 'adOFF'} ${new URL(t).host}`;
+      try {
+        const r = await ses.fetch(t, { headers: { 'user-agent': CHROME_UA } });
+        out[key] = `status ${r.status}`;
+      } catch (e) {
+        out[key] = String((e && e.message) || e);
+      }
+    }
+  }
+  console.log('PROXY_DEBUG:' + JSON.stringify(out));
+  app.exit(0);
+}
+
+async function runAudit() {
+  const results = [];
+  const add = (name, ok, detail = {}) => results.push({ name, ok: Boolean(ok), ...detail });
+
+  const AUDIT_HLS = 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8';
+  const auditDir = path.join(app.getPath('temp'), `bv-audit-${Date.now()}`);
+  fs.mkdirSync(auditDir, { recursive: true });
+  const originalOut = settings.outputDir;
+  settings.outputDir = auditDir;
+
+  attachSniffer();
+  createWindow();
+  await sleep(2200);
+
+  const ui = (code) => mainWindow.webContents.executeJavaScript(code, true);
+  const view = (url) => ui(`document.getElementById('view').loadURL(${JSON.stringify(url)}).then(() => true)`);
+  const guestWc = () => webContents.getAllWebContents().find((w) => w.getType() === 'webview');
+
+  const waitDownload = async (opts, timeout = 120000) => {
+    const { id } = await startDownload(opts);
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeout) {
+      await sleep(250);
+      const ev = dlEvents.get(id);
+      if (ev && ['done', 'error', 'cancelled'].includes(ev.status)) return ev;
+    }
+    return { status: 'timeout' };
+  };
+
+  try {
+    /* ---------- 1) Package & tools ---------- */
+    add('pkg.version', /^\d+\.\d+\.\d+$/.test(app.getVersion()), { version: app.getVersion() });
+    add('pkg.ytdlp', fileExists(YTDLP), { path: YTDLP });
+    add('pkg.ffmpeg', Boolean(FFMPEG_DIR));
+    add('pkg.filters', fileExists(path.join(FILTERS_DIR, 'easylist.txt')));
+    try { require('@ghostery/adblocker'); add('pkg.adblocker', true); } catch (e) { add('pkg.adblocker', false, { error: String(e.message) }); }
+    let mediaReady = false;
+    try { await fsp.access(path.join(BIN_DIR, 'yt-dlp'), fs.constants.X_OK); mediaReady = true; } catch { /* ignore */ }
+    add('pkg.executable', mediaReady);
+
+    /* ---------- 1b) Start page ---------- */
+    await view('file://' + path.join(UI_DIR, 'start.html'));
+    await sleep(1200);
+    let startProbe = {};
+    try {
+      startProbe = await guestWc().executeJavaScript(`(() => {
+        const form = document.getElementById('search-form');
+        const input = document.getElementById('q');
+        const engines = document.querySelectorAll('.engine').length;
+        return { form: Boolean(form), input: Boolean(input), engines, action: form ? form.getAttribute('action') : '' };
+      })()`);
+    } catch (e) { startProbe = { error: String(e) }; }
+    add('ui.start-page', startProbe.form === true && startProbe.input === true && startProbe.engines >= 3, startProbe);
+
+    /* ---------- 1c) Widevine ---------- */
+    await view('file://' + path.join(UI_DIR, 'start.html'));
+    await sleep(800);
+    let wv = 'n/a';
+    try {
+      wv = await guestWc().executeJavaScript(`(async () => {
+        const cfg = [{ initDataTypes: ['cenc'], videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }] }];
+        try { await navigator.requestMediaKeySystemAccess('com.widevine.alpha', cfg); return 'supported'; }
+        catch (e) { return 'unsupported: ' + e.name; }
+      })()`);
+    } catch (e) { wv = 'error: ' + String(e.message); }
+    add('drm.widevine', String(wv) === 'supported', { result: wv });
+
+    /* ---------- 2) UI ---------- */
+    const domOk = await ui(`Boolean(document.querySelector('#view') && document.querySelector('#stream-list')
+      && document.querySelector('#btn-adblock') && document.querySelector('#downloads') && document.querySelector('#sidebar'))`);
+    add('ui.dom', domOk);
+
+    const title = await ui('document.title');
+    add('ui.title-version', String(title).includes(app.getVersion()), { title });
+
+    const apiKeys = await ui('Object.keys(window.blobVideo || {})');
+    const need = ['getStreams', 'getFormats', 'download', 'cancelDownload', 'history', 'getSettings', 'playerToken', 'onStreamFound', 'onDownloadEvent', 'onAdblockStats'];
+    add('ui.preload-api', need.every((k) => apiKeys.includes(k)), { count: apiKeys.length });
+
+    /* ---------- 3) Sniffing ---------- */
+    await view('file://' + path.join(APP_ROOT, 'test', 'selftest.html'));
+    await sleep(11000);
+    const hlsStreams = [...streams.values()].filter((s) => s.kind === 'hls');
+    add('sniff.hls', hlsStreams.length >= 1, { count: hlsStreams.length });
+    add('sniff.segments', stats.segments > 0, { segments: stats.segments });
+
+    await view('file://' + path.join(APP_ROOT, 'test', 'file-test.html'));
+    await sleep(5000);
+    const fileStreams = [...streams.values()].filter((s) => s.kind === 'file');
+    add('sniff.file', fileStreams.length >= 1, { count: fileStreams.length });
+    add('sniff.persist', [...streams.values()].filter((s) => s.kind === 'hls').length >= 1, { total: streams.size });
+    add('sniff.dedupe', new Set([...streams.values()].map((s) => s.url)).size === streams.size);
+
+    /* ---------- 3b) Clear then refresh ---------- */
+    await ui("document.getElementById('btn-clear').click()");
+    await sleep(600);
+    const afterClear = streams.size;
+    await ui("document.getElementById('view').reload()");
+    await sleep(9000);
+    const afterReload = streams.size;
+    add('sniff.restore-after-clear', afterClear === 0 && afterReload > 0, { afterClear, afterReload });
+
+    /* ---------- 4) Formats ---------- */
+    let formatSummary = null;
+    let formatError = '';
+    for (let attempt = 0; attempt < 2 && !formatSummary; attempt += 1) {
+      try {
+        formatSummary = summarizeFormats(await runYtDlpJson(AUDIT_HLS, ''));
+      } catch (e) {
+        formatError = String(e.message);
+        await sleep(1200);
+      }
+    }
+    if (formatSummary) {
+      add('formats.list', formatSummary.formats.length >= 3, { count: formatSummary.formats.length, top: formatSummary.formats[0] && formatSummary.formats[0].label });
+    } else {
+      add('formats.list', false, { error: formatError });
+    }
+
+    /* ---------- 5) Download ---------- */
+    const d1 = await waitDownload({ url: AUDIT_HLS, formatId: 'worst', title: 'test 1' });
+    add('download.first', d1.status === 'done' && /^video\d{2,}\.mp4$/.test(d1.filename || ''), { file: d1.filename });
+    if (d1.path) add('download.file-exists', fs.existsSync(d1.path), { size: fs.existsSync(d1.path) ? fs.statSync(d1.path).size : 0 });
+
+    const d2 = await waitDownload({ url: AUDIT_HLS, formatId: 'worst', title: 'test 2' });
+    add('download.second', d2.status === 'done' && d2.filename !== d1.filename, { file: d2.filename });
+
+    let c1 = { status: 'idle' };
+    let c2 = { status: 'idle' };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const pair = await Promise.all([
+        waitDownload({ url: AUDIT_HLS, formatId: 'worst' }),
+        waitDownload({ url: AUDIT_HLS, formatId: 'worst' }),
+      ]);
+      [c1, c2] = pair;
+      if (c1.status === 'done' && c2.status === 'done' && c1.filename !== c2.filename) break;
+      await sleep(1500); // may fail due to network only
+    }
+    add('download.concurrent', c1.status === 'done' && c2.status === 'done' && c1.filename !== c2.filename, { a: c1.filename, b: c2.filename, s1: c1.status, s2: c2.status });
+
+    const cancelJob = await startDownload({ url: AUDIT_HLS, formatId: 'best' });
+    await sleep(1800);
+    const runningJob = downloads.get(cancelJob.id);
+    let cancelEv = { status: 'missing' };
+    if (runningJob) {
+      runningJob.cancelled = true;
+      try { runningJob.proc.kill('SIGINT'); } catch { /* ignore */ }
+      const t0 = Date.now();
+      while (Date.now() - t0 < 30000) {
+        await sleep(250);
+        const ev = dlEvents.get(cancelJob.id);
+        if (ev && ['done', 'error', 'cancelled'].includes(ev.status)) { cancelEv = ev; break; }
+      }
+    }
+    add('download.cancel', cancelEv.status === 'cancelled', { status: cancelEv.status });
+
+    const de = await waitDownload({ url: 'https://example.com/definitely-not-a-video.m3u8', formatId: 'worst' }, 45000);
+    add('download.error', de.status === 'error', { message: String(de.message || '').slice(0, 70) });
+
+    await sleep(800);
+    const entries = fs.readdirSync(auditDir);
+    const videos = entries.filter((f) => /^video\d+\.mp4$/i.test(f)).sort();
+    const leftovers = entries.filter((f) => f.startsWith('.bvtmp-') || f.endsWith('.part'));
+    add('fs.naming', videos.length >= 4, { videos: videos.join(', ') });
+    add('fs.unique', new Set(videos).size === videos.length);
+    add('fs.cleanup', leftovers.length === 0, { leftovers: leftovers.join(', ') });
+
+    /* ---------- 6) Ads ---------- */
+    // Wait for the ad-block engine (loads 250ms after start) for a deterministic result
+    for (let i = 0; i < 20 && !adblockState.engine; i += 1) await sleep(250);
+    adblockState.enabled = true;
+
+    await view('file://' + path.join(APP_ROOT, 'test', 'ads.html'));
+    await sleep(6000);
+    add('adblock.blocked', adblockState.blocked >= 3, { blocked: adblockState.blocked });
+    let mediaStatus = null;
+    try { mediaStatus = await guestWc().executeJavaScript('window.__media || null'); } catch { /* ignore */ }
+    add('adblock.media-pass', String(mediaStatus).startsWith('ok'), { media: mediaStatus });
+
+    await ui("document.getElementById('btn-adblock').click()");
+    await sleep(500);
+    const off = adblockState.enabled === false;
+    await ui("document.getElementById('btn-adblock').click()");
+    await sleep(400);
+    add('adblock.toggle', off && adblockState.enabled === true);
+
+    /* ---------- 7) Player ---------- */
+    const playerUrl = 'file://' + path.join(UI_DIR, 'player.html')
+      + `?src=${encodeURIComponent(AUDIT_HLS)}&type=hls&ref=${encodeURIComponent('https://example.com/')}`
+      + `&title=${encodeURIComponent('test')}&t=${MEDIA_TOKEN}`;
+    await view(playerUrl);
+    await sleep(11000);
+    let probe = {};
+    try {
+      probe = await guestWc().executeJavaScript(`(async () => {
+        const v = document.querySelector('video');
+        if (!v) return { playing: false, width: 0 };
+        const started = !v.paused && v.currentTime > 0;
+        const width = v.videoWidth;
+        v.currentTime = 300;
+        await new Promise((r) => setTimeout(r, 3500));
+        return { playing: started, width, seekedTo: Math.round(v.currentTime), duration: Math.round(v.duration) };
+      })()`);
+    } catch (e) { probe = { error: String(e) }; }
+    add('player.hls', probe.playing === true && probe.width > 0, probe);
+    add('player.hls-seek', Number(probe.seekedTo) >= 290, { seekedTo: probe.seekedTo, duration: probe.duration });
+
+    /* ---------- 7b) Player: direct file ---------- */
+    const playerFile = 'file://' + path.join(UI_DIR, 'player.html')
+      + '?src=' + encodeURIComponent('https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_1MB.mp4')
+      + '&type=file&ref=' + encodeURIComponent('https://test-videos.co.uk/')
+      + '&title=' + encodeURIComponent('Direct file') + '&t=' + MEDIA_TOKEN;
+    await view(playerFile);
+    await sleep(7000);
+    let fileProbe = {};
+    try {
+      fileProbe = await guestWc().executeJavaScript(`(async () => {
+        const v = document.querySelector('video');
+        if (!v) return { ready: -1, width: 0 };
+        v.currentTime = 6;
+        await new Promise((r) => setTimeout(r, 1200));
+        return { ready: v.readyState, width: v.videoWidth, seekedTo: Math.round(v.currentTime * 10) / 10 };
+      })()`);
+    } catch (e) { fileProbe = { error: String(e) }; }
+    add('player.file', fileProbe.ready >= 1 && fileProbe.width > 0 && fileProbe.seekedTo >= 5.5, fileProbe);
+
+    /* ---------- 7c) Player: DASH shows a clear message ---------- */
+    await view('file://' + path.join(UI_DIR, 'player.html')
+      + '?src=' + encodeURIComponent('https://example.com/x.mpd') + '&type=dash&t=' + MEDIA_TOKEN);
+    await sleep(2500);
+    let dashMsg = '';
+    try {
+      dashMsg = await guestWc().executeJavaScript("document.getElementById('msg').classList.contains('show') ? document.getElementById('msg-title').textContent : ''");
+    } catch { /* ignore */ }
+    add('player.dash-message', String(dashMsg).includes('DASH'), { message: dashMsg });
+
+    /* ---------- 7c-2) Player: a 404 shows a message instead of a black screen ---------- */
+    await view('file://' + path.join(UI_DIR, 'player.html')
+      + '?src=' + encodeURIComponent('https://test-streams.mux.dev/x36xhzz/nope.m3u8')
+      + '&type=hls&t=' + MEDIA_TOKEN);
+    await sleep(6000);
+    let errMsg = '';
+    try {
+      errMsg = await guestWc().executeJavaScript(
+        "document.getElementById('msg').classList.contains('show') ? document.getElementById('msg-title').textContent : ''"
+      );
+    } catch { /* ignore */ }
+    add('player.error-ui', String(errMsg).length > 0, { message: errMsg });
+
+    /* ---------- 7d) Proxy protection ---------- */
+    await view('file://' + path.join(APP_ROOT, 'test', 'ads.html'));
+    await sleep(1500);
+    let proxyStatus = null;
+    try {
+      proxyStatus = await guestWc().executeJavaScript(`
+        fetch('bvmedia://media/?u=' + encodeURIComponent('https://example.com/'))
+          .then(r => 'status:' + r.status).catch(e => 'blocked:' + e.message)
+      `);
+    } catch (e) { proxyStatus = 'blocked:' + e.message; }
+    add('security.proxy-token', String(proxyStatus).startsWith('blocked') || String(proxyStatus) === 'status:403', { result: proxyStatus });
+
+    /* ---------- 7e) Cookie export ---------- */
+    try {
+      const ses = session.fromPartition(PARTITION);
+      await ses.cookies.set({ url: 'https://example.com/', name: 'bv_test', value: 'ok', expirationDate: Math.floor(Date.now() / 1000) + 3600 });
+      const cf = await exportCookies('https://example.com/');
+      let content = '';
+      if (cf) { content = await fsp.readFile(cf, 'utf8'); await fsp.unlink(cf).catch(() => {}); }
+      add('cookies.export', content.includes('bv_test'), { hasNetscapeHeader: content.startsWith('# Netscape') });
+      await ses.cookies.remove('https://example.com/', 'bv_test');
+    } catch (e) {
+      add('cookies.export', false, { error: String(e.message) });
+    }
+
+    /* ---------- 7f) Downloads UI ---------- */
+    const dlDom = await ui("document.querySelectorAll('.dl-item').length");
+    add('ui.download-rows', Number(dlDom) >= 4, { rows: dlDom });
+    const watchOk = await ui(`(async () => {
+      const card = document.querySelector('.card');
+      if (!card) return false;
+      const btn = card.querySelector('.btn.watch');
+      if (!btn) return false;
+      const view = document.getElementById('view');
+      const before = view.getURL();
+      btn.click();
+      await new Promise((r) => setTimeout(r, 1800));
+      const after = view.getURL();
+      return after.includes('player.html') && after !== before;
+    })()`);
+    add('ui.watch-button', watchOk === true);
+
+    let cacheResult = null;
+    try {
+      cacheResult = await ui("window.blobVideo.clearCache({ cookies: false })");
+    } catch (e) { cacheResult = { error: String(e && e.message) }; }
+    add('ui.cache-clear', Boolean(cacheResult && cacheResult.ok === true), cacheResult || {});
+
+    const pastToggle = await ui("Boolean(document.getElementById('past-toggle'))");
+    add('ui.past-toggle', pastToggle === true);
+
+    // Bookmarks: add through the UI, then remove
+    let bmResult = {};
+    try {
+      bmResult = await ui(`(async () => {
+        const btn = document.getElementById('btn-bookmark');
+        const before = document.querySelectorAll('.bm').length;
+        const toggled = await window.blobVideo.toggleBookmark({ url: 'https://example.com/', title: 'Example' });
+        const list = await window.blobVideo.bookmarks();
+        const chip = (await new Promise((r) => setTimeout(r, 300)), document.querySelectorAll('.bm').length);
+        const removed = await window.blobVideo.toggleBookmark({ url: 'https://example.com/', title: 'Example' });
+        return { before, added: toggled.added, count: list.length, chips: chip, removed: removed.added, star: Boolean(btn) };
+      })()`);
+    } catch (e) { bmResult = { error: String(e && e.message) }; }
+    add('ui.bookmarks', bmResult.star === true && bmResult.added === true && bmResult.count >= 1 && bmResult.removed === false, bmResult);
+
+    const cardCount = await ui("document.querySelectorAll('.card').length");
+    const visible = [...streams.values()].filter((s) => !s.hidden).length;
+    add('ui.stream-cards', Number(cardCount) >= 1 && Number(cardCount) <= visible, { cards: cardCount, visible });
+
+    /* ---------- 7g) Player audio/video recording ---------- */
+    await view('file://' + path.join(APP_ROOT, 'test', 'selftest.html'));
+    await sleep(7000);
+    await ui("document.getElementById('btn-record').click()");
+    await sleep(5000);
+    await ui("document.getElementById('btn-record').click()");
+    await sleep(3000);
+    const recFiles = fs.readdirSync(auditDir).filter((f) => /^audio\d+\.(webm|mp3|m4a|wav)$/i.test(f) || /^video\d+\.(webm|mkv)$/i.test(f));
+    add('record.capture', recFiles.length > 0, { files: recFiles.join(', ') });
+
+    /* ---------- 7h) Auto-split + MP3 format ---------- */
+    const origFormat = settings.recordFormat || 'webm';
+    const origSplit = settings.splitRecordings === true;
+    // Pick MP3 from the visible toolbar menu (tests saving + real conversion)
+    await ui(`(() => { const s = document.getElementById('record-format'); s.value = 'mp3'; s.dispatchEvent(new Event('change')); return s.value; })()`);
+    await sleep(500);
+    // Enable split via the visible button if not already enabled
+    if (!origSplit) {
+      await ui("document.getElementById('btn-split-toggle').click()");
+      await sleep(500);
+    }
+    await view('file://' + path.join(APP_ROOT, 'test', 'queue.html'));
+    await sleep(700);
+    await ui("document.getElementById('btn-record').click()");
+    await sleep(4200);
+    await ui("document.getElementById('btn-record').click()");
+    let splitFiles = [];
+    for (let i = 0; i < 30; i += 1) {
+      await sleep(500);
+      splitFiles = fs.readdirSync(auditDir).filter((f) => /^audio\d+-\d+\.mp3$/.test(f));
+      if (splitFiles.length >= 2) break;
+    }
+    let durSum = 0;
+    const durations = [];
+    for (const f of splitFiles) {
+      const d = await mediaDurationSync(path.join(auditDir, f));
+      durations.push(Number(d.toFixed(2)));
+      durSum += d;
+    }
+    add('record.split', splitFiles.length >= 2 && durSum > 2.5, { files: splitFiles.join(', '), durations: durations.join(',') });
+    // Restore the user's original settings
+    await ui(`(() => { const s = document.getElementById('record-format'); s.value = ${JSON.stringify(origFormat)}; s.dispatchEvent(new Event('change')); return s.value; })()`);
+    await sleep(400);
+    if (!origSplit) {
+      await ui("document.getElementById('btn-split-toggle').click()");
+      await sleep(400);
+    }
+
+    /* ---------- 7i) Language switching ---------- */
+    const origLang = settings.lang === 'ar' ? 'ar' : 'en';
+    const startLang = await ui("document.documentElement.lang");
+    if (startLang !== 'en') {
+      await ui("document.getElementById('btn-language').click()");
+      await sleep(500);
+    }
+    await ui("document.getElementById('btn-language').click()");
+    await sleep(600);
+    const langCode = await ui("document.getElementById('lang-code').textContent");
+    await view('file://' + path.join(APP_ROOT, 'src', 'ui', 'start.html'));
+    await sleep(900);
+    const langUi = await ui(`({
+      dir: document.documentElement.dir,
+      lang: document.documentElement.lang,
+      label: document.querySelector('[data-i18n="record.button"]').textContent,
+      version: document.getElementById('brand-version').textContent,
+    })`);
+    let startLabel = '';
+    try {
+      startLabel = await ui("document.getElementById('view').executeJavaScript(\"document.querySelector('[data-i18n=\\\"start.search\\\"]') ? document.querySelector('[data-i18n=\\\"start.search\\\"]').textContent : ''\")");
+    } catch { /* ignore */ }
+    await ui(`(() => { const s = document.getElementById('language-select'); s.value = ${JSON.stringify(origLang)}; s.dispatchEvent(new Event('change')); return true; })()`);
+    await sleep(500);
+    add('ui.language', langUi.dir === 'rtl' && langUi.lang === 'ar'
+      && langUi.label === LOCALES.ar['record.button']
+      && startLabel === LOCALES.ar['start.search']
+      && langCode === 'AR'
+      && String(langUi.version).startsWith('v' + app.getVersion()), { ...langUi, startLabel, langCode });
+
+    /* ---------- 8) History & settings ---------- */
+    add('history.entries', readHistory().length >= 3, { count: readHistory().length });
+
+    settings.adblock = false;
+    saveSettings();
+    let persisted = false;
+    try { persisted = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')).adblock === false; } catch { /* ignore */ }
+    settings.adblock = true;
+    settings.outputDir = originalOut;
+    saveSettings();
+    add('settings.persist', persisted);
+  } catch (e) {
+    add('audit.crash', false, { error: String((e && e.stack) || e) });
+  } finally {
+    try { fs.rmSync(auditDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+
+  const failed = results.filter((r) => !r.ok);
+  console.log('AUDIT_RESULT:' + JSON.stringify({ ok: failed.length === 0, total: results.length, failed: failed.map((f) => f.name), results }));
+  app.exit(failed.length ? 1 : 0);
+}
+
+async function runInfo() {
+  console.log('INFO_RESULT:' + JSON.stringify({
+    version: app.getVersion(),
+    packaged: app.isPackaged,
+    ytdlp: YTDLP,
+    ytdlpBundled: fileExists(path.join(BIN_DIR, 'yt-dlp')),
+    ffmpeg: FFMPEG_DIR ? path.join(FFMPEG_DIR, 'ffmpeg') : 'ffmpeg (system)',
+    filters: fileExists(path.join(FILTERS_DIR, 'easylist.txt')),
+    adblocker: (() => { try { require.resolve('@ghostery/adblocker'); return true; } catch { return false; } })(),
+    outputDir: settings.outputDir,
+  }));
+  app.exit(0);
+}
+
+async function runSmoke() {
+  attachSniffer();
+  createWindow();
+  await new Promise((r) => setTimeout(r, 6000));
+  let ok = false;
+  try {
+    ok = await mainWindow.webContents.executeJavaScript(
+      'Boolean(document.querySelector("webview") && document.querySelector("#stream-list"))'
+    );
+  } catch { /* ignore */ }
+  console.log('SMOKE_RESULT:' + JSON.stringify({ ok }));
+  app.exit(ok ? 0 : 1);
+}
+
+/* ============================== Lifecycle ============================== */
+
+const singleLock = app.requestSingleInstanceLock();
+if (!singleLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+  app.whenReady().then(async () => {
+    try { app.setDesktopName('dave.desktop'); } catch { /* ignore */ }
+    migrateOldData();
+    installWidevine();
+    loadSettings();
+    registerIpc();
+    Menu.setApplicationMenu(null);
+    app.setAboutPanelOptions({ applicationName: 'DAVE', applicationVersion: app.getVersion(), copyright: 'Copyright (C) 2026 DAVE contributors — bghub@balnaimi.com' });
+
+    const args = process.argv.slice(1);
+    if (args.includes('--selftest')) return runSelfTest();
+    if (args.includes('--smoke')) return runSmoke();
+    if (args.includes('--ui-test')) return runUiTest();
+    if (args.includes('--proxy-debug')) return runProxyDebug();
+    if (args.includes('--audit')) return runAudit();
+    if (args.includes('--info')) return runInfo();
+    if (args.includes('--persist-test')) return runPersistTest();
+    if (args.includes('--player-test')) return runPlayerTest();
+    if (args.includes('--adblock-test')) return runAdblockTest();
+    const dlArg = args.find((a) => a.startsWith('--download-test='));
+    if (dlArg) return runDownloadTest(dlArg.slice('--download-test='.length));
+    const shotArg = args.find((a) => a.startsWith('--screenshot='));
+    if (shotArg) return runScreenshot(shotArg.split('=')[1]);
+
+    attachSniffer();
+    createWindow();
+
+    app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
+  });
+
+  app.on('window-all-closed', () => {
+    for (const job of downloads.values()) {
+      try { job.proc.kill('SIGTERM'); } catch { /* ignore */ }
+      try { fs.rmSync(path.join(settings.outputDir, `.bvtmp-${job.id}`), { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+    if (process.platform !== 'darwin') app.quit();
+  });
+
+  app.on('web-contents-created', (_e, contents) => {
+    attachEditing(contents);
+    if (contents.getType() === 'webview') return; // guests have a dedicated handler in did-attach-webview
+    contents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:/i.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+  });
+}

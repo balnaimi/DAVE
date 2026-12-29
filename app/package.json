@@ -1,0 +1,88 @@
+{
+  "name": "dave",
+  "productName": "DAVE",
+  "version": "5.0.0",
+  "description": "DAVE — Download And View Easily · Download Audio Video Everywhere",
+  "main": "src/main.js",
+  "author": {
+    "name": "DAVE",
+    "email": "bghub@balnaimi.com"
+  },
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "start": "electron .",
+    "selftest": "electron . --selftest",
+    "smoke": "electron . --smoke",
+    "audit": "electron . --audit",
+    "build:appimage": "./build-appimage.sh"
+  },
+  "devDependencies": {
+    "electron": "45.5.0"
+  },
+  "build": {
+    "appId": "com.dave.app",
+    "productName": "DAVE",
+    "copyright": "Copyright (C) 2026 DAVE contributors - bghub@balnaimi.com",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!**/*.map"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/bin",
+        "to": "bin"
+      }
+    ],
+    "asar": true,
+    "compression": "maximum",
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Network",
+      "icon": "build/icon.png",
+      "executableName": "dave",
+      "synopsis": "Lightweight personal browser with ad blocking and video download",
+      "description": "Open any site, play the video and download it in original quality."
+    },
+    "appImage": {
+      "artifactName": "DAVE-${version}-${arch}.AppImage"
+    },
+    "artifactName": "DAVE-${version}-${os}-${arch}.${ext}"
+  },
+  "dependencies": {
+    "@ghostery/adblocker": "^2.20.3"
+  },
+  "electronRuntime": "45.5.0+wvcus (castLabs, Widevine L3)",
+  "vendor": {
+    "hls.js": "1.7.5",
+    "ffmpeg": "9.1-static (BtbN stable branch)",
+    "yt-dlp": "2026.12.12",
+    "widevine-cdm": "4.10.3112.0"
+  },
+  "displayName": "DAVE",
+  "homepage": "https://balnaimi.github.io/DAVE/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/balnaimi/DAVE.git"
+  },
+  "bugs": {
+    "url": "https://github.com/balnaimi/DAVE/issues"
+  },
+  "keywords": [
+    "dave",
+    "browser",
+    "video",
+    "audio",
+    "download",
+    "adblock",
+    "electron",
+    "widevine",
+    "gpl"
+  ]
+}

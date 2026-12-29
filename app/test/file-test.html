@@ -1,0 +1,12 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8" /><title>file stream test</title></head>
+<body style="background:#111;color:#eee;font-family:sans-serif">
+  <h3>Direct video file (mp4) capture test</h3>
+  <video id="v" controls width="480"
+         src="https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_1MB.mp4"></video>
+  <script>
+    document.getElementById('v').play().catch(() => {});
+  </script>
+</body>
+</html>

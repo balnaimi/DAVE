@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=DAVE
+GenericName=Personal Browser
+Comment=Download And View Easily — Download Audio Video Everywhere
+Exec=dave %U
+Icon=dave
+Terminal=false
+Categories=Network;AudioVideo;Player;
+Keywords=dave;browser;video;download;hls;dash;adblock;audio;record;
+StartupWMClass=dave
+StartupNotify=true

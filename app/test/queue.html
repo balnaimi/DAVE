@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><meta charset="utf-8"><title>queue split test</title>
+<body>
+<audio id="p" src="tone1.wav" autoplay></audio>
+<script>
+  const p = document.getElementById('p');
+  p.addEventListener('ended', () => { p.src = 'tone2.wav'; p.play(); });
+</script>
+</body>
+</html>

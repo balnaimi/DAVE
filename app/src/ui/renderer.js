@@ -1,0 +1,1599 @@
+'use strict';
+
+const api = window.blobVideo;
+const t = (key, vars) => (window.daveI18n ? window.daveI18n.t(key, vars) : key);
+let currentLang = 'en';
+
+function i18nText(el, key, vars) {
+  if (!el) return;
+  el.setAttribute('data-i18n', key);
+  if (vars) el.setAttribute('data-i18n-vars', JSON.stringify(vars));
+  else el.removeAttribute('data-i18n-vars');
+  el.textContent = t(key, vars);
+}
+
+function i18nTitle(el, key, vars) {
+  if (!el) return;
+  el.setAttribute('data-i18n-title', key);
+  if (vars) el.setAttribute('data-i18n-vars', JSON.stringify(vars));
+  else el.removeAttribute('data-i18n-vars');
+  el.title = t(key, vars);
+}
+
+function applyUiLanguage(lang) {
+  currentLang = lang === 'ar' ? 'ar' : 'en';
+  if (window.daveI18n) window.daveI18n.setLanguage(currentLang);
+  try {
+    const code = $('lang-code');
+    if (code) code.textContent = currentLang === 'ar' ? 'AR' : 'EN';
+    i18nTitle(btnLanguage, currentLang === 'ar' ? 'language.switchToEn' : 'language.switchToAr');
+  } catch { /* ignore */ }
+  try { applyTitle(view.getTitle ? view.getTitle() : ''); } catch { applyTitle(''); }
+  try {
+    const url = view.getURL();
+    if (isPlayerUrl(url)) address.value = t('address.playerLabel');
+  } catch { /* ignore */ }
+  try {
+    const r = view.executeJavaScript('window.DAVE_SET_LANG && window.DAVE_SET_LANG(' + JSON.stringify(currentLang) + ')');
+    if (r && r.catch) r.catch(() => {});
+  } catch { /* ignore */ }
+}
+
+/* ------------------------------- UI elements ------------------------------- */
+
+const $ = (id) => document.getElementById(id);
+const view = $('view');
+const address = $('address');
+const addressForm = $('address-form');
+const btnBack = $('btn-back');
+const btnForward = $('btn-forward');
+const btnReload = $('btn-reload');
+const btnHardReload = $('btn-hard-reload');
+const btnHome = $('btn-home');
+const btnStreams = $('btn-streams');
+const btnAdblock = $('btn-adblock');
+const btnBookmark = $('btn-bookmark');
+const btnRecord = $('btn-record');
+const btnSplit = $('btn-split-toggle');
+const btnLanguage = $('btn-language');
+const formatSelect = $('record-format');
+const formatSettings = $('record-format-settings');
+const bookmarksBar = $('bookmarks-bar');
+const bookmarksList = $('bookmarks-list');
+const adblockCount = $('adblock-count');
+const streamCount = $('stream-count');
+const btnFolder = $('btn-folder');
+const btnSettings = $('btn-settings');
+const streamList = $('stream-list');
+const emptyState = $('empty-state');
+const btnClear = $('btn-clear');
+const segmentCount = $('segment-count');
+const pageLoading = $('page-loading');
+const loadIndicator = $('load-indicator');
+const downloadsPanel = $('downloads');
+const dlList = $('dl-list');
+const toastWrap = $('toast-wrap');
+
+const settingsModal = $('settings-modal');
+const historyModal = $('history-modal');
+
+/* ------------------------------- Helpers ------------------------------- */
+
+function registrable(hostname) {
+  const parts = String(hostname || '').toLowerCase().replace(/^www\./, '').split('.');
+  if (parts.length <= 2) return parts.join('.');
+  return parts.slice(-2).join('.');
+}
+
+function sameSite(a, b) {
+  try {
+    return registrable(new URL(a).hostname) === registrable(new URL(b).hostname);
+  } catch { return false; }
+}
+
+const formatBytes = (n) => {
+  if (!n || n <= 0) return '';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let i = 0;
+  let v = n;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+  return `${v.toFixed(v >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
+};
+
+function toast(message, type = '') {
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = message;
+  toastWrap.appendChild(el);
+  setTimeout(() => {
+    el.style.transition = 'opacity .25s, transform .25s';
+    el.style.opacity = '0';
+    el.style.transform = 'translateY(6px)';
+    setTimeout(() => el.remove(), 260);
+  }, 3200);
+}
+
+/* ------------------------------- Navigation ------------------------------- */
+
+function normalize(input) {
+  const text = String(input || '').trim();
+  if (!text) return '';
+  if (/^(https?|file):\/\//i.test(text)) return text;
+  if (/^[\w-]+(\.[\w-]+)+(:\d+)?([/?#].*)?$/.test(text)) return `https://${text}`;
+  return `https://www.google.com/search?q=${encodeURIComponent(text)}`;
+}
+
+function navigate(input) {
+  // Address bar shows the player label — do not navigate on it
+  if (String(input || '').trim().startsWith('🎬')) return;
+  const url = normalize(input);
+  if (!url) return;
+  view.loadURL(url).catch(() => toast(t('page.openAddressFailed'), 'err'));
+}
+
+addressForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  navigate(address.value);
+  address.blur();
+});
+
+btnBack.addEventListener('click', () => view.canGoBack() && view.goBack());
+btnForward.addEventListener('click', () => view.canGoForward() && view.goForward());
+btnReload.addEventListener('click', () => view.reload());
+btnHardReload.addEventListener('click', () => {
+  view.reloadIgnoringCache();
+  toast(t('nav.hardReloadToast'));
+});
+btnHome.addEventListener('click', () => view.loadURL(new URL('start.html', location.href).href));
+
+function syncNav() {
+  try {
+    btnBack.disabled = !view.canGoBack();
+    btnForward.disabled = !view.canGoForward();
+  } catch { /* ignore */ }
+}
+
+view.addEventListener('dom-ready', () => {
+  syncNav();
+  try { view.setZoomFactor(1); } catch { /* ignore */ }
+  try {
+    const r = view.executeJavaScript('window.DAVE_SET_LANG && window.DAVE_SET_LANG(' + JSON.stringify(currentLang) + ')');
+    if (r && r.catch) r.catch(() => {});
+  } catch { /* ignore */ }
+});
+
+view.addEventListener('did-start-loading', () => {
+  pageLoading.classList.remove('hidden');
+  loadIndicator.classList.remove('hidden');
+});
+
+view.addEventListener('did-stop-loading', () => {
+  pageLoading.classList.add('hidden');
+  loadIndicator.classList.add('hidden');
+  syncNav();
+});
+
+view.addEventListener('did-start-navigation', (...a) => {
+  const ev = a[0] || {};
+  const isInPlace = a[2] ?? ev.isInPlace ?? false;
+  const isMain = a[3] ?? ev.isMainFrame ?? true;
+  // Do not clear captured links: an ad redirect or fallback page should not lose what we found
+  if (isMain && !isInPlace) {
+    showPast = false;
+    setTimeout(() => { updateGroupStates(); updateCounters(); }, 60);
+  }
+});
+
+const isPlayerUrl = (url) => String(url || '').includes('/player.html?');
+
+view.addEventListener('did-navigate', (...a) => {
+  const url = a[1] || (a[0] && a[0].url) || '';
+  address.value = url === 'about:blank' ? '' : (isPlayerUrl(url) ? t('address.playerLabel') : url);
+  address.blur();
+  syncNav();
+  updateGroupStates();
+  updateStar();
+
+  // Restore this page's links if discovered before (after refresh or back)
+  if (url && url !== 'about:blank' && !isPlayerUrl(url)) {
+    api.restoreStreams(url).catch(() => {});
+  }
+});
+
+view.addEventListener('did-navigate-in-page', (...a) => {
+  const url = a[1] || (a[0] && a[0].url) || '';
+  const isMain = a[2] ?? (a[0] && a[0].isMainFrame) ?? true;
+  if (isMain) address.value = isPlayerUrl(url) ? t('address.playerLabel') : url;
+  syncNav();
+});
+
+let appVersion = '';
+
+function applyTitle(pageTitle) {
+  const suffix = appVersion ? ` — DAVE ${appVersion}` : ' — DAVE';
+  const clean = pageTitle && !['Blob Video', 'Blob Browser', 'DAVE'].includes(pageTitle) ? pageTitle : '';
+  document.title = clean ? `${clean}${suffix}` : `DAVE${appVersion ? ` ${appVersion}` : ''}`;
+}
+
+view.addEventListener('page-title-updated', (...a) => {
+  applyTitle(a[1] || (a[0] && a[0].title) || '');
+});
+
+view.addEventListener('did-fail-load', (...a) => {
+  const code = a[1] ?? (a[0] && a[0].errorCode);
+  const desc = a[2] || (a[0] && a[0].errorDescription) || String(code || '');
+  if (code === -3) return; // interrupted by another navigation
+  toast(t('page.loadFailed', { desc }), 'err');
+});
+
+/* ------------------------------- Links ------------------------------- */
+
+const streams = new Map();       // id -> stream (including hidden variants)
+const groups = new Map();        // pageKey -> group
+let hasAutoOpened = false;
+const formatQueue = [];
+let activeFormatJobs = 0;
+const MAX_GROUPS = 8;
+let showPast = false;        // previous page links hidden by default
+let playerPageKey = '';      // page the player was opened from
+let playerToken = '';
+
+function pageKey(url) {
+  try { const u = new URL(url); return `${u.origin}${u.pathname}`; } catch { return String(url || 'unknown'); }
+}
+
+function currentPageKey() {
+  try {
+    const url = view.getURL();
+    if (isPlayerUrl(url) && playerPageKey) return playerPageKey;
+    return pageKey(url);
+  } catch { return ''; }
+}
+
+function timeAgo(ts) {
+  const mins = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (mins < 1) return t('time.now');
+  if (mins < 60) return t('time.minutes', { n: mins });
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return t('time.hours', { n: hours });
+  return t('time.days', { n: Math.round(hours / 24) });
+}
+
+function groupTitleFor(stream) {
+  const title = String(stream.pageTitle || '').replace(/\s+/g, ' ').trim();
+  if (title) return title.length > 46 ? `${title.slice(0, 46)}…` : title;
+  try {
+    const u = new URL(stream.pageUrl);
+    const tail = u.pathname.split('/').filter(Boolean).pop();
+    return tail || u.hostname || t('sidebar.page');
+  } catch { return stream.host || t('sidebar.linksFallback'); }
+}
+
+// The sidebar is always visible — no open/close
+function openDrawer() {}
+function closeDrawer() {}
+
+// Toolbar button scrolls the links list to the top
+btnStreams.addEventListener('click', () => {
+  try { streamList.scrollTo({ top: 0, behavior: 'smooth' }); } catch { /* ignore */ }
+});
+
+/* ------------------------------ Groups ------------------------------ */
+
+function createGroup(key, stream) {
+  const el = document.createElement('section');
+  el.className = 'group';
+  el.dataset.key = key;
+
+  const head = document.createElement('button');
+  head.type = 'button';
+  head.className = 'group-head';
+
+  const dot = document.createElement('span');
+  dot.className = 'group-dot';
+
+  const titleEl = document.createElement('span');
+  titleEl.className = 'group-title';
+  titleEl.textContent = groupTitleFor(stream);
+  titleEl.title = stream.pageUrl || '';
+
+  const countEl = document.createElement('span');
+  countEl.className = 'group-count';
+  countEl.textContent = '0';
+
+  const clear = document.createElement('span');
+  clear.className = 'group-clear';
+  clear.textContent = '×';
+  clear.title = t('sidebar.clearPageTitle');
+
+  head.append(dot, titleEl, countEl, clear);
+
+  const meta = document.createElement('div');
+  meta.className = 'group-meta';
+  meta.textContent = timeAgo(stream.at);
+
+  const body = document.createElement('div');
+  body.className = 'group-body';
+
+  el.append(head, meta, body);
+
+  head.addEventListener('click', (e) => {
+    if (e.target === clear) return;
+    el.classList.toggle('collapsed');
+  });
+
+  clear.addEventListener('click', (e) => {
+    e.stopPropagation();
+    clearGroup(key);
+  });
+
+  streamList.appendChild(el);
+
+  const g = {
+    el, body, titleEl, countEl, metaEl: meta,
+    ids: new Set(), lastAt: stream.at, pageUrl: stream.pageUrl, pageTitle: stream.pageTitle, wasCurrent: null,
+  };
+  groups.set(key, g);
+  return g;
+}
+
+function ensureGroup(stream) {
+  const key = pageKey(stream.pageUrl || '');
+  return groups.get(key) || createGroup(key, stream);
+}
+
+function sortGroups() {
+  const ordered = [...groups.values()].sort((a, b) => {
+    if (a.wasCurrent !== b.wasCurrent) return a.wasCurrent ? -1 : 1;
+    return b.lastAt - a.lastAt;
+  });
+  for (const g of ordered) streamList.appendChild(g.el);
+}
+
+function updateGroupMeta(g) {
+  if (!g || !g.metaEl) return;
+  if (g.wasCurrent) {
+    i18nText(g.metaEl, 'sidebar.thisPage');
+  } else {
+    g.metaEl.removeAttribute('data-i18n');
+    g.metaEl.removeAttribute('data-i18n-vars');
+    g.metaEl.textContent = timeAgo(g.lastAt);
+  }
+}
+
+function updateGroupStates() {
+  const key = currentPageKey();
+  for (const [k, g] of groups) {
+    const isCurrent = k === key;
+    if (isCurrent === g.wasCurrent) continue;
+    g.wasCurrent = isCurrent;
+    g.el.classList.toggle('current', isCurrent);
+    g.el.classList.toggle('past', !isCurrent);
+    // Current page group is always open, past ones collapsed
+    g.el.classList.toggle('collapsed', !isCurrent);
+    updateGroupMeta(g);
+  }
+  sortGroups();
+}
+
+function refreshGroupHead(g) {
+  g.countEl.textContent = String(g.ids.size);
+  updateGroupMeta(g);
+}
+
+function pruneGroups() {
+  if (groups.size <= MAX_GROUPS) return;
+  const victims = [...groups.entries()]
+    .filter(([, g]) => !g.wasCurrent)
+    .sort((a, b) => a[1].lastAt - b[1].lastAt);
+  while (groups.size > MAX_GROUPS && victims.length) {
+    const [key, g] = victims.shift();
+    removeGroup(key, g);
+  }
+}
+
+function removeGroup(key, g, notify = true) {
+  const ids = [...g.ids];
+  for (const id of ids) streams.delete(id);
+  g.el.remove();
+  groups.delete(key);
+  if (notify && ids.length) api.removeStreams(ids).catch(() => {});
+  updateCounters();
+}
+
+function clearGroup(key) {
+  const g = groups.get(key);
+  if (g) removeGroup(key, g);
+}
+
+function removeCardFor(id) {
+  const card = streamList.querySelector(`.card[data-id="${id}"]`);
+  if (!card) return;
+  const section = card.closest('.group');
+  card.remove();
+  if (!section) return;
+  const g = groups.get(section.dataset.key);
+  if (!g) return;
+  g.ids.delete(id);
+  refreshGroupHead(g);
+  if (g.ids.size === 0) {
+    section.remove();
+    groups.delete(section.dataset.key);
+  }
+  updateCounters();
+}
+
+/* ------------------------------ Counters ------------------------------ */
+
+function visibleCount() {
+  const g = groups.get(currentPageKey());
+  if (!g) return 0;
+  let n = 0;
+  for (const id of g.ids) {
+    const s = streams.get(id);
+    if (s && !s.hidden) n += 1;
+  }
+  return n;
+}
+
+function pastGroupsCount() {
+  const current = currentPageKey();
+  let n = 0;
+  for (const [key, g] of groups) if (key !== current && g.ids.size) n += 1;
+  return n;
+}
+
+function updatePastToggle() {
+  const toggle = $('past-toggle');
+  const countEl = $('past-count');
+  const n = pastGroupsCount();
+  toggle.classList.toggle('hidden', n === 0);
+  toggle.classList.toggle('active', showPast && n > 0);
+  i18nText(toggle.querySelector('span'), showPast ? 'sidebar.hidePrevious' : 'sidebar.previous');
+  countEl.textContent = String(n);
+  streamList.classList.toggle('show-past', showPast);
+}
+
+function updateCounters() {
+  const n = visibleCount();
+  streamCount.textContent = String(n);
+  btnStreams.classList.toggle('has-streams', n > 0);
+  emptyState.classList.toggle('hidden', n > 0);
+  updatePastToggle();
+}
+
+function clearAllStreams() {
+  hasAutoOpened = false;
+  showPast = false;
+  streams.clear();
+  groups.clear();
+  streamList.innerHTML = '';
+  updateCounters();
+  i18nText(segmentCount, 'sidebar.noStream');
+  api.clearStreams();
+}
+
+$('past-toggle').addEventListener('click', () => {
+  showPast = !showPast;
+  updatePastToggle();
+});
+
+btnClear.addEventListener('click', () => {
+  clearAllStreams();
+  toast(t('sidebar.cleared'));
+});
+
+/* ------------------------------ Clean player ------------------------------ */
+
+function openPlayer(stream) {
+  playerPageKey = pageKey(stream.pageUrl || view.getURL() || '');
+  closeDrawer();
+  const url = new URL('player.html', location.href);
+  url.searchParams.set('src', stream.url);
+  url.searchParams.set('type', stream.kind);
+  url.searchParams.set('ref', stream.pageUrl || view.getURL() || '');
+  url.searchParams.set('title', (() => { try { return view.getTitle() || ''; } catch { return ''; } })());
+  url.searchParams.set('t', playerToken);
+  view.loadURL(url.href).catch(() => toast(t('card.playerOpenFailed'), 'err'));
+}
+
+/* ------------------------------ Cards ------------------------------ */
+
+function makeCard(stream) {
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.dataset.id = stream.id;
+
+  const top = document.createElement('div');
+  top.className = 'card-top';
+
+  const badge = document.createElement('span');
+  badge.className = `badge ${stream.kind}`;
+  if (stream.kind === 'hls') badge.textContent = 'HLS';
+  else if (stream.kind === 'dash') badge.textContent = 'DASH';
+  else i18nText(badge, 'card.file');
+
+  const host = document.createElement('span');
+  host.className = 'card-host';
+  if (stream.host) host.textContent = stream.host; else i18nText(host, 'card.hostFallback');
+
+  const variants = document.createElement('span');
+  variants.className = 'card-variants';
+  variants.style.display = 'none';
+
+  const size = document.createElement('span');
+  size.className = 'card-size';
+  size.textContent = stream.kind === 'file' ? formatBytes(stream.size) : '';
+
+  top.append(badge, host, variants, size);
+
+  const url = document.createElement('div');
+  url.className = 'card-url';
+  url.textContent = stream.url;
+  url.title = stream.url;
+
+  const actions = document.createElement('div');
+  actions.className = 'card-actions';
+
+  const quality = document.createElement('select');
+  quality.className = 'quality';
+  const bestOpt = document.createElement('option');
+  bestOpt.value = '';
+  i18nText(bestOpt, 'card.best');
+  quality.appendChild(bestOpt);
+
+  const dlBtn = document.createElement('button');
+  dlBtn.className = 'btn primary';
+  i18nText(dlBtn, 'card.download');
+
+  const watchBtn = document.createElement('button');
+  watchBtn.className = 'btn watch';
+  watchBtn.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>';
+  i18nTitle(watchBtn, 'card.watchTitle');
+  watchBtn.addEventListener('click', () => openPlayer(stream));
+
+  const copyBtn = document.createElement('button');
+  copyBtn.className = 'btn';
+  i18nText(copyBtn, 'card.copy');
+  i18nTitle(copyBtn, 'card.copyTitle');
+
+  actions.append(quality, dlBtn, watchBtn, copyBtn);
+  card.append(top, url, actions);
+
+  dlBtn.addEventListener('click', async () => {
+    dlBtn.disabled = true;
+    dlBtn.textContent = t('card.starting');
+    const res = await api.download({
+      url: stream.url,
+      formatId: quality.value || undefined,
+      pageUrl: stream.pageUrl || view.getURL(),
+      title: (() => { try { return view.getTitle(); } catch { return ''; } })(),
+      kind: stream.kind,
+    });
+    dlBtn.disabled = false;
+    dlBtn.textContent = t('card.download');
+    if (!res.ok) {
+      toast(t('card.startFailed', { error: res.error }), 'err');
+      return;
+    }
+    showToastOnce();
+  });
+
+  copyBtn.addEventListener('click', async () => {
+    const done = () => {
+      copyBtn.textContent = t('card.copied');
+      setTimeout(() => { copyBtn.textContent = t('card.copy'); }, 1200);
+    };
+    try {
+      await navigator.clipboard.writeText(stream.url);
+      done();
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = stream.url;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); done(); } catch { toast(t('card.copyFailed'), 'err'); }
+      ta.remove();
+    }
+  });
+
+  if (stream.kind !== 'file') enqueueFormats(card, quality);
+  if (stream.variants) setVariantsChip(card, stream.variants);
+
+  return card;
+}
+
+function setVariantsChip(card, count) {
+  const chip = card.querySelector('.card-variants');
+  if (!chip) return;
+  i18nText(chip, 'card.qualities', { count });
+  chip.style.display = '';
+}
+
+let hinted = false;
+function showToastOnce() {
+  if (hinted) return;
+  hinted = true;
+  toast(t('card.downloadStarted'), 'ok');
+}
+
+/* ------------------------------ Formats ------------------------------ */
+
+function enqueueFormats(card, select) {
+  formatQueue.push({ card, select, streamId: card.dataset.id });
+  pumpFormats();
+}
+
+function pumpFormats() {
+  while (activeFormatJobs < 2 && formatQueue.length) {
+    const job = formatQueue.shift();
+    const stream = streams.get(job.streamId);
+    if (!stream) continue;
+    activeFormatJobs += 1;
+    selectLoading(job.select);
+    api.getFormats({ url: stream.url, pageUrl: stream.pageUrl })
+      .then((res) => {
+        fillFormats(job.select, res && res.ok ? (res.data.formats || []) : []);
+      })
+      .catch((err) => {
+        console.error('formats failed:', err && err.message ? err.message : String(err));
+        fillFormats(job.select, []);
+      })
+      .finally(() => {
+        activeFormatJobs -= 1;
+        pumpFormats();
+      });
+  }
+}
+
+function selectLoading(select) {
+  select.innerHTML = '';
+  const opt = document.createElement('option');
+  opt.value = '';
+  i18nText(opt, 'card.fetchingFormats');
+  select.appendChild(opt);
+  select.disabled = true;
+}
+
+function fillFormats(select, formats) {
+  select.innerHTML = '';
+  const best = document.createElement('option');
+  best.value = '';
+  const top = formats[0] && formats[0].label ? formats[0].label : '';
+  if (top) i18nText(best, 'card.bestTop', { top }); else i18nText(best, 'card.best');
+  select.appendChild(best);
+
+  for (const f of formats) {
+    const opt = document.createElement('option');
+    opt.value = f.id;
+    const parts = [f.label];
+    if (f.fps && f.fps > 30) parts.push(`${Math.round(f.fps)}fps`);
+    if (f.size) parts.push(formatBytes(f.size));
+    opt.textContent = parts.join(' · ');
+    select.appendChild(opt);
+  }
+
+  select.value = '';
+  select.disabled = false;
+}
+
+/* ------------------------------ Adding links ------------------------------ */
+
+function addStream(stream) {
+  if (stream.hidden) {
+    streams.set(stream.id, stream);
+    return;
+  }
+  if (streams.has(stream.id)) {
+    const card = streamList.querySelector(`.card[data-id="${stream.id}"]`);
+    if (card) card.closest('.group').prepend(card);
+    return;
+  }
+
+  streams.set(stream.id, stream);
+  const card = makeCard(stream);
+  const g = ensureGroup(stream);
+  g.body.prepend(card);
+  g.ids.add(stream.id);
+  g.lastAt = stream.at;
+  refreshGroupHead(g);
+  updateGroupStates();
+  pruneGroups();
+  updateCounters();
+
+  btnStreams.classList.remove('pulse');
+  void btnStreams.offsetWidth;
+  btnStreams.classList.add('pulse');
+
+  const isCurrentPage = g.el.dataset.key === currentPageKey();
+  if (isCurrentPage && !hasAutoOpened) {
+    hasAutoOpened = true;
+    toast(t('card.found'), 'ok');
+  }
+}
+
+api.onStreamFound(addStream);
+
+api.onStreamSeen((id) => {
+  const card = streamList.querySelector(`.card[data-id="${id}"]`);
+  if (card) card.closest('.group').prepend(card);
+});
+
+api.onStreamUpdate(({ id, variants, hiddenIds }) => {
+  const stream = streams.get(id);
+  if (stream) stream.variants = variants;
+  const card = streamList.querySelector(`.card[data-id="${id}"]`);
+  if (card && variants) setVariantsChip(card, variants);
+
+  for (const hid of hiddenIds || []) {
+    const hidden = streams.get(hid);
+    if (hidden) { hidden.hidden = true; hidden.parentId = id; }
+    removeCardFor(hid);
+  }
+  updateCounters();
+});
+
+api.onQuickDownload(async ({ url, pageUrl }) => {
+  if (!url) return;
+  const res = await api.download({
+    url,
+    pageUrl: pageUrl || (() => { try { return view.getURL(); } catch { return ''; } })(),
+    title: (() => { try { return view.getTitle(); } catch { return ''; } })(),
+    kind: /\.m3u8(\?|#|$)/i.test(url) ? 'hls' : 'file',
+  });
+  if (res.ok) {
+    showToastOnce();
+  } else {
+    toast(t('card.startFailed', { error: res.error }), 'err');
+  }
+});
+
+api.onPopupBlocked(({ url }) => {
+  let host = '';
+  try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { /* ignore */ }
+  toast(t(host ? 'card.popupBlocked' : 'card.popupBlockedPlain', { host }), 'err');
+});
+
+api.onSnifferStats(({ segments }) => {
+  if (segments > 0) i18nText(segmentCount, 'sidebar.segmentLive', { count: segments });
+});
+
+/* ------------------------------- Ad blocking ------------------------------- */
+
+function renderAdblock(state) {
+  if (!state) return;
+  const enabled = Boolean(state.enabled) && state.available !== false;
+  btnAdblock.classList.toggle('active', enabled);
+  btnAdblock.classList.toggle('off', !enabled);
+  adblockCount.textContent = enabled ? String(state.blocked || 0) : '—';
+  if (state.available === false) i18nTitle(btnAdblock, 'adblock.unavailable');
+  else if (enabled) i18nTitle(btnAdblock, 'adblock.active', { count: state.blocked || 0 });
+  else i18nTitle(btnAdblock, 'adblock.off');
+  const toggle = $('adblock-toggle');
+  if (toggle) toggle.checked = Boolean(state.enabled);
+}
+
+btnAdblock.addEventListener('click', async () => {
+  const state = await api.toggleAdblock();
+  renderAdblock(state);
+  toast(t(state.enabled ? 'adblock.enabled' : 'adblock.disabled'));
+});
+
+api.onAdblockStats(renderAdblock);
+api.adblockState().then(renderAdblock).catch(() => {});
+
+/* ------------------------------- Bookmarks ------------------------------- */
+
+let bookmarks = [];
+
+function hashColor(text) {
+  let hash = 0;
+  for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) % 360;
+  return `hsl(${hash} 62% 46%)`;
+}
+
+function bookmarkIcon(url) {
+  let letter = '?';
+  try { letter = new URL(url).hostname.replace(/^www\./, '').charAt(0) || '?'; } catch { /* ignore */ }
+  const el = document.createElement('span');
+  el.className = 'bm-ico';
+  el.textContent = letter;
+  el.style.background = hashColor(url);
+  return el;
+}
+
+function currentUrlForBookmark() {
+  try {
+    const url = view.getURL();
+    return /^https?:/i.test(url) ? url : '';
+  } catch { return ''; }
+}
+
+function updateStar() {
+  const url = currentUrlForBookmark();
+  const saved = Boolean(url) && bookmarks.some((b) => b.url === url);
+  btnBookmark.classList.toggle('saved', saved);
+  btnBookmark.disabled = !url;
+  i18nTitle(btnBookmark, saved ? 'bookmark.remove' : 'bookmark.add');
+}
+
+function renderBookmarksBar() {
+  bookmarksList.innerHTML = '';
+  bookmarksBar.classList.toggle('hidden', bookmarks.length === 0);
+
+  for (const bm of bookmarks) {
+    const chip = document.createElement('a');
+    chip.className = 'bm';
+    chip.href = bm.url;
+    chip.title = bm.url;
+
+    const remove = document.createElement('span');
+    remove.className = 'bm-x';
+    remove.textContent = '×';
+    remove.title = t('bookmarks.removeTitle');
+
+    const title = document.createElement('span');
+    title.className = 'bm-title';
+    title.textContent = bm.title;
+
+    chip.append(bookmarkIcon(bm.url), title, remove);
+
+    chip.addEventListener('click', (e) => {
+      e.preventDefault();
+      navigate(bm.url);
+    });
+
+    remove.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      bookmarks = await api.removeBookmark(bm.id);
+      renderBookmarksBar();
+      updateStar();
+      toast(t('bookmark.removed'));
+    });
+
+    bookmarksList.appendChild(chip);
+  }
+  updateStar();
+}
+
+async function toggleBookmark() {
+  const url = currentUrlForBookmark();
+  if (!url) return;
+  const title = (() => { try { return view.getTitle() || ''; } catch { return ''; } })();
+  const res = await api.toggleBookmark({ url, title });
+  if (!res.ok) return;
+  bookmarks = res.list;
+  renderBookmarksBar();
+  toast(t(res.added ? 'bookmark.added' : 'bookmark.removed'), res.added ? 'ok' : '');
+}
+
+btnBookmark.addEventListener('click', toggleBookmark);
+
+/* Bookmark manager */
+
+function renderBookmarkManager() {
+  const list = $('bm-list');
+  list.innerHTML = '';
+  $('bm-count').textContent = t('bookmarks.count', { count: bookmarks.length });
+
+  if (!bookmarks.length) {
+    const empty = document.createElement('div');
+    empty.className = 'bm-empty';
+    empty.textContent = t('bookmarks.empty');
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const bm of bookmarks) {
+    const row = document.createElement('div');
+    row.className = 'bm-row';
+
+    const main = document.createElement('div');
+    main.className = 'bm-row-main';
+
+    const title = document.createElement('div');
+    title.className = 'bm-row-title';
+    title.textContent = bm.title;
+    title.title = t('bookmarks.renameTitle');
+
+    const url = document.createElement('div');
+    url.className = 'bm-row-url';
+    url.textContent = bm.url;
+
+    main.append(title, url);
+
+    title.addEventListener('dblclick', async () => {
+      const next = prompt(t('bookmarks.renamePrompt'), bm.title);
+      if (next == null) return;
+      bookmarks = await api.updateBookmark({ id: bm.id, title: next });
+      renderBookmarksBar();
+      renderBookmarkManager();
+    });
+
+    const open = document.createElement('button');
+    open.className = 'ghost-btn';
+    open.textContent = t('common.open');
+    open.addEventListener('click', () => {
+      navigate(bm.url);
+      $('bookmarks-modal').classList.add('hidden');
+    });
+
+    const del = document.createElement('button');
+    del.className = 'ghost-btn';
+    del.textContent = t('common.delete');
+    del.addEventListener('click', async () => {
+      bookmarks = await api.removeBookmark(bm.id);
+      renderBookmarksBar();
+      renderBookmarkManager();
+    });
+
+    row.append(bookmarkIcon(bm.url), main, open, del);
+    list.appendChild(row);
+  }
+}
+
+async function openBookmarkManager() {
+  bookmarks = await api.bookmarks();
+  renderBookmarkManager();
+  $('bookmarks-modal').classList.remove('hidden');
+}
+
+$('bookmarks-all').addEventListener('click', openBookmarkManager);
+$('bookmarks-close').addEventListener('click', () => $('bookmarks-modal').classList.add('hidden'));
+$('bm-done').addEventListener('click', () => $('bookmarks-modal').classList.add('hidden'));
+$('bm-add-current').addEventListener('click', async () => {
+  await toggleBookmark();
+  renderBookmarkManager();
+});
+$('bm-clear').addEventListener('click', async () => {
+  if (!bookmarks.length) return;
+  if (!confirm(t('bookmarks.clearConfirm'))) return;
+  bookmarks = await api.clearBookmarks();
+  renderBookmarksBar();
+  renderBookmarkManager();
+});
+
+/* ------------------------------- Auto-split ------------------------------- */
+
+let splitEnabled = false;
+
+function renderSplitToggle() {
+  btnSplit.classList.toggle('on', splitEnabled);
+  btnSplit.setAttribute('aria-pressed', String(splitEnabled));
+  i18nTitle(btnSplit, splitEnabled ? 'split.onTitle' : 'split.offTitle');
+  const box = $('split-rec');
+  if (box) box.checked = splitEnabled;
+}
+
+async function loadSplitState() {
+  try {
+    const s = await api.getSettings();
+    splitEnabled = Boolean(s && s.splitRecordings === true);
+  } catch { splitEnabled = false; }
+  renderSplitToggle();
+}
+
+btnSplit.addEventListener('click', async () => {
+  splitEnabled = !splitEnabled;
+  try { await api.setSettings({ splitRecordings: splitEnabled }); } catch { /* ignore */ }
+  renderSplitToggle();
+  toast(splitEnabled
+    ? t('split.enabled')
+    : t('split.disabled'), 'ok');
+});
+
+/* ------------------------------- Save format ------------------------------- */
+
+const FORMAT_LABELS = { webm: 'WebM', mp3: 'MP3', m4a: 'M4A', wav: 'WAV' };
+
+function renderFormat(fmt) {
+  const f = FORMAT_LABELS[fmt] ? fmt : 'webm';
+  if (formatSelect) formatSelect.value = f;
+  if (formatSettings) formatSettings.value = f;
+}
+
+async function loadRecordFormat() {
+  try {
+    const s = await api.getSettings();
+    renderFormat(s.recordFormat || 'webm');
+  } catch { renderFormat('webm'); }
+}
+
+async function setRecordFormat(fmt) {
+  renderFormat(fmt);
+  try { await api.setSettings({ recordFormat: fmt }); } catch { /* ignore */ }
+  toast(t('format.changed', { format: FORMAT_LABELS[fmt] || fmt }), 'ok');
+}
+
+if (formatSelect) formatSelect.addEventListener('change', () => setRecordFormat(formatSelect.value));
+if (formatSettings) formatSettings.addEventListener('change', () => setRecordFormat(formatSettings.value));
+
+/* ------------------------------- Recording ------------------------------- */
+
+let recording = false;
+let recTimer = null;
+let recWatch = null;
+let recStartedAt = 0;
+
+const REC_START = `(() => {
+  if (window.__bvRec && window.__bvRec.rec && window.__bvRec.rec.state !== 'inactive') return 'busy';
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC || typeof MediaRecorder === 'undefined') return 'unsupported';
+
+  const ac = new AC();
+  const dest = ac.createMediaStreamDestination();
+  const attached = new Map(); // el -> { key, node, track, stream }
+  const boundaries = [];      // track switch times (seconds from recording start)
+  let activeKey = null;
+  let started = false;
+  let startedAt = 0;
+
+  window.__bvLastSegments = null;
+
+  const collect = (root, out) => {
+    try {
+      root.querySelectorAll('audio,video').forEach((el) => out.add(el));
+      root.querySelectorAll('*').forEach((el) => { if (el.shadowRoot) collect(el.shadowRoot, out); });
+      root.querySelectorAll('iframe').forEach((f) => { try { if (f.contentDocument) collect(f.contentDocument, out); } catch { /* cross-origin */ } });
+    } catch { /* ignore */ }
+  };
+
+  const allMedia = () => {
+    const out = new Set();
+    collect(document, out);
+    return out;
+  };
+
+  const detach = (el) => {
+    const cur = attached.get(el);
+    if (!cur) return;
+    try { cur.node.disconnect(); } catch { /* ignore */ }
+    try { cur.stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+    attached.delete(el);
+  };
+
+  let lastEmptiedAt = 0;
+
+  const noteSwitch = (key, el) => {
+    if (!key) return;
+    if (!started || activeKey === null) { activeKey = key; return; }
+    if (key === activeKey) return;
+
+    // estimated switch moment from the new source playback time
+    const played = Number(el.currentTime) || 0;
+    const tPlay = Math.max(0, (performance.now() - startedAt) / 1000 - played);
+
+    // moment the element was emptied from the previous source — before new audio starts (safer: never cuts the start)
+    let t = tPlay;
+    const sinceEmpty = performance.now() - lastEmptiedAt;
+    if (lastEmptiedAt > 0 && sinceEmpty >= 0 && sinceEmpty < 5000) {
+      const tEmpty = Math.max(0, (lastEmptiedAt - startedAt) / 1000);
+      if (tEmpty <= tPlay && tEmpty > 0) t = tEmpty;
+    }
+
+    if (boundaries.length === 0 || t - boundaries[boundaries.length - 1] > 0.8) {
+      boundaries.push(t);
+      try { console.log('[bv-rec] switch ' + t.toFixed(2) + ' (tPlay=' + tPlay.toFixed(2) + ')'); } catch { /* ignore */ }
+    }
+    activeKey = key;
+  };
+
+  const attach = (el) => {
+    if (!el || typeof el.captureStream !== 'function') return;
+    const key = String(el.currentSrc || el.src || '');
+    const cur = attached.get(el);
+    if (cur && cur.key === key && cur.track && cur.track.readyState === 'live') return;
+    if (cur) detach(el);
+    if (el.readyState < 1) return; // data not loaded yet
+    try {
+      const stream = el.captureStream();
+      const track = stream.getAudioTracks()[0];
+      if (!track) return;
+      const node = ac.createMediaStreamSource(stream);
+      node.connect(dest);
+      attached.set(el, { key, node, track, stream });
+      noteSwitch(key, el);
+      try { console.log('[bv-rec] attach ' + el.tagName + ' ' + key.slice(0, 70)); } catch { /* ignore */ }
+    } catch { /* ignore */ }
+  };
+
+  const scan = () => {
+    allMedia().forEach((el) => {
+      if (!el.paused && !el.ended) attach(el);
+    });
+  };
+  scan();
+
+  if (allMedia().size === 0) {
+    try { ac.close(); } catch { /* ignore */ }
+    return 'no-media';
+  }
+
+  const poll = setInterval(scan, 400);
+  const onPlay = (e) => { try { attach(e.target); } catch { /* ignore */ } };
+  document.addEventListener('play', onPlay, true);
+  document.addEventListener('playing', onPlay, true);
+
+  const onEmptied = (e) => {
+    const el = e.target;
+    if (el && (el.tagName === 'AUDIO' || el.tagName === 'VIDEO')) lastEmptiedAt = performance.now();
+  };
+  document.addEventListener('emptied', onEmptied, true);
+
+  const mime = ['audio/webm;codecs=opus', 'audio/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || 'audio/webm';
+  const rec = new MediaRecorder(dest.stream, { mimeType: mime, audioBitsPerSecond: 160000 });
+  const chunks = [];
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+
+  rec.onstop = () => {
+    try { console.log('[bv-rec] stop chunks=' + chunks.length + ' boundaries=' + boundaries.join(',')); } catch { /* ignore */ }
+    clearInterval(poll);
+    document.removeEventListener('play', onPlay, true);
+    document.removeEventListener('playing', onPlay, true);
+    document.removeEventListener('emptied', onEmptied, true);
+    try { ac.close(); } catch { /* ignore */ }
+    window.__bvLastSegments = {
+      boundaries: boundaries.slice(),
+      duration: started ? (performance.now() - startedAt) / 1000 : 0,
+    };
+    const blob = new Blob(chunks, { type: mime.split(';')[0] });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'bv-rec-audio-' + Date.now() + '.webm';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.__bvRec = null;
+  };
+
+  rec.start(1000);
+  startedAt = performance.now();
+  started = true;
+  try { ac.resume(); } catch { /* ignore */ }
+  window.__bvRec = { rec, ac, dest, attached, boundaries };
+  return 'recording:audio';
+})()`;
+
+const REC_STOP = `(() => {
+  if (!window.__bvRec) return 'none';
+  try { window.__bvRec.rec.stop(); } catch { /* ignore */ }
+  return 'stopped';
+})()`;
+
+function stopRecordTimers() {
+  clearInterval(recTimer);
+  clearInterval(recWatch);
+  recTimer = null;
+  recWatch = null;
+}
+
+function setRecordButton(on) {
+  btnRecord.classList.toggle('recording', on);
+  i18nText(btnRecord.querySelector('b'), on ? 'record.stop' : 'record.button');
+}
+
+btnRecord.addEventListener('click', async () => {
+  if (!recording) {
+    let res = '';
+    try { res = await view.executeJavaScript(REC_START, true); } catch { res = 'error'; }
+    if (String(res).startsWith('recording')) {
+      recording = true;
+      recStartedAt = Date.now();
+      setRecordButton(true);
+
+      recTimer = setInterval(() => {
+        const sec = Math.floor((Date.now() - recStartedAt) / 1000);
+        const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+        const ss = String(sec % 60).padStart(2, '0');
+        btnRecord.querySelector('b').textContent = t('record.stopTime', { time: mm + ':' + ss });
+      }, 1000);
+
+      // watch the real recorder state (in case it stops for any reason)
+      recWatch = setInterval(async () => {
+        try {
+          const st = await view.executeJavaScript("window.__bvRec ? window.__bvRec.rec.state : 'none'");
+          if (st === 'inactive' || st === 'none') {
+            recording = false;
+            stopRecordTimers();
+            setRecordButton(false);
+          }
+        } catch { /* ignore */ }
+      }, 2000);
+
+      toast(t('record.started'));
+    } else if (res === 'no-media') {
+      toast(t('record.playFirst'), 'err');
+    } else {
+      toast(t('record.unavailable'), 'err');
+    }
+    return;
+  }
+
+  try { await view.executeJavaScript(REC_STOP); } catch { /* ignore */ }
+  recording = false;
+  stopRecordTimers();
+  setRecordButton(false);
+  toast(t('record.saving'));
+});
+
+function addRecordRow(file, label) {
+  dlList.prepend((() => {
+    const row = document.createElement('div');
+    row.className = 'dl-item done';
+    const name = document.createElement('div');
+    name.className = 'dl-title';
+    name.textContent = file.split('/').pop();
+    const meta = document.createElement('div');
+    meta.className = 'dl-meta';
+    meta.textContent = label;
+    const open = document.createElement('button');
+    open.className = 'btn primary';
+    open.textContent = t('common.openFolder');
+    open.addEventListener('click', () => api.openFolder(file));
+    const act = document.createElement('div');
+    act.className = 'dl-act';
+    act.appendChild(open);
+    row.append(name, act, meta);
+    return row;
+  })());
+}
+
+loadSplitState();
+loadRecordFormat();
+
+api.onRecordDone(async ({ path, filename, error }) => {
+  if (error) { toast(t('record.saveFailed', { error }), 'err'); return; }
+
+  // auto-split the recording at track change times
+  let segments = null;
+  try { segments = await view.executeJavaScript('window.__bvLastSegments || null'); } catch { /* ignore */ }
+  const boundaries = segments && Array.isArray(segments.boundaries) ? segments.boundaries : [];
+  const recDuration = segments && Number(segments.duration) ? Number(segments.duration) : 0;
+
+  // always store switch points next to the file (for later re-splitting)
+  if (boundaries.length > 0) {
+    try { await api.saveRecordSegments(path, boundaries, recDuration); } catch { /* ignore */ }
+  }
+
+  let canSplit = false;
+  if (boundaries.length > 0) {
+    try {
+      const s = await api.getSettings();
+      canSplit = Boolean(s && s.splitRecordings === true);
+    } catch { canSplit = false; }
+  }
+
+  if (boundaries.length > 0 && canSplit) {
+    toast(t('record.splitInProgress'));
+    let res = null;
+    try { res = await api.splitRecording(path, boundaries); } catch { /* ignore */ }
+    if (res && res.skipped) {
+      toast(t('record.saved', { name: filename }), 'ok');
+      addRecordRow(path, t('record.fromPlayer'));
+      return;
+    }
+    if (res && res.ok && Array.isArray(res.files) && res.files.length > 1) {
+      res.files.forEach((f, i) => addRecordRow(f, t('record.part', { index: i + 1, count: res.files.length })));
+      toast(t('record.splitDone', { count: res.files.length }), 'ok');
+      return;
+    }
+    toast(t('record.splitFailed'), 'err');
+    addRecordRow(path, t('record.fromPlayer'));
+    return;
+  }
+
+  toast(t('record.saved', { name: filename }), 'ok');
+  addRecordRow(path, t('record.fromPlayer'));
+});
+
+/* ------------------------------- Downloads ------------------------------- */
+
+const dlRows = new Map();
+
+function ensurePanel() {
+  downloadsPanel.classList.remove('hidden');
+}
+
+function makeRow(id, title) {
+  const row = document.createElement('div');
+  row.className = 'dl-item';
+  row.dataset.id = id;
+
+  const name = document.createElement('div');
+  name.className = 'dl-title';
+  name.textContent = title || t('dl.video');
+
+  const meta = document.createElement('div');
+  meta.className = 'dl-meta';
+  meta.textContent = t('dl.preparing');
+
+  const act = document.createElement('div');
+  act.className = 'dl-act';
+
+  const cancel = document.createElement('button');
+  cancel.className = 'ghost-btn';
+  cancel.textContent = t('dl.cancel');
+
+  act.appendChild(cancel);
+
+  const track = document.createElement('div');
+  track.className = 'track';
+  const fill = document.createElement('i');
+  track.appendChild(fill);
+
+  row.append(name, act, meta, track);
+  dlList.prepend(row);
+
+  cancel.addEventListener('click', async () => {
+    cancel.disabled = true;
+    await api.cancelDownload(id);
+  });
+
+  return { row, name, meta, fill, cancel, act };
+}
+
+api.onDownloadEvent((ev) => {
+  const { id, status } = ev;
+  let item = dlRows.get(id);
+
+  if (status === 'starting') {
+    if (!item) {
+      item = makeRow(id, ev.title || t('dl.video'));
+      dlRows.set(id, item);
+      ensurePanel();
+    }
+    return;
+  }
+
+  if (!item) {
+    item = makeRow(id, ev.title || t('dl.video'));
+    dlRows.set(id, item);
+    ensurePanel();
+  }
+
+  if (status === 'downloading') {
+    if (ev.filename) item.name.textContent = ev.filename;
+    const pct = Math.max(0, Math.min(100, ev.percent || 0));
+    item.fill.style.width = `${pct}%`;
+    const bits = [`${pct.toFixed(1)}%`];
+    if (ev.speed) bits.push(ev.speed);
+    if (ev.eta && ev.eta !== 'Unknown') bits.push(t('dl.remaining', { eta: ev.eta }));
+    if (ev.total) bits.push(`${formatBytes(ev.downloaded)} / ${formatBytes(ev.total)}`);
+    item.meta.textContent = bits.join(' · ');
+    return;
+  }
+
+  if (status === 'merging') {
+    item.meta.textContent = t('dl.merging');
+    item.fill.style.width = '99%';
+    return;
+  }
+
+  if (status === 'done') {
+    item.row.classList.add('done');
+    item.fill.style.width = '100%';
+    item.name.textContent = ev.filename || item.name.textContent;
+    item.meta.textContent = t('dl.complete');
+    item.cancel.remove();
+    const open = document.createElement('button');
+    open.className = 'btn primary';
+    open.textContent = t('common.openFolder');
+    open.addEventListener('click', () => api.openFolder(ev.path));
+    item.act.appendChild(open);
+    toast(t('dl.completeToast'), 'ok');
+    return;
+  }
+
+  if (status === 'cancelled') {
+    item.meta.textContent = t('dl.cancelled');
+    item.fill.style.width = '0%';
+    item.cancel.remove();
+    setTimeout(() => item.row.remove(), 2500);
+    return;
+  }
+
+  if (status === 'error') {
+    item.row.classList.add('error');
+    item.meta.textContent = ev.message || t('dl.failed');
+    item.meta.title = ev.message || '';
+    item.cancel.remove();
+    toast(t('card.downloadFailedHint'), 'err');
+  }
+});
+
+
+
+/* ------------------------------- Maintenance ------------------------------- */
+
+async function clearCache(withCookies) {
+  if (withCookies && !confirm(t('cache.cookiesConfirm'))) return;
+  const res = await api.clearCache({ cookies: withCookies });
+  if (res && res.ok) {
+    try { view.reloadIgnoringCache(); } catch { /* ignore */ }
+    toast(withCookies ? t('cache.cookiesDone') : t('cache.cacheDone'), 'ok');
+  } else {
+    toast(t('cache.failed'), 'err');
+  }
+}
+
+/* ------------------------------- Settings ------------------------------- */
+
+let currentSettings = null;
+
+async function refreshSettings() {
+  currentSettings = await api.getSettings();
+  $('out-dir').value = currentSettings.outputDir;
+  $('auto-sniff').checked = Boolean(currentSettings.autoSniff);
+  $('adblock-toggle').checked = currentSettings.adblock !== false;
+  $('split-rec').checked = currentSettings.splitRecordings === true;
+  renderFormat(currentSettings.recordFormat || 'webm');
+  const langSel = $('language-select');
+  if (langSel) langSel.value = currentSettings.lang === 'ar' ? 'ar' : 'en';
+  $('about-version').textContent = currentSettings.version;
+  $('about-ytdlp').textContent = currentSettings.bundled ? t('settings.bundled') : currentSettings.ytdlp;
+  $('about-ffmpeg').textContent = currentSettings.ffmpeg.includes('resources')
+    ? t('settings.bundled')
+    : currentSettings.ffmpeg;
+}
+
+btnSettings.addEventListener('click', async () => {
+  await refreshSettings();
+  settingsModal.classList.remove('hidden');
+});
+$('settings-close').addEventListener('click', () => settingsModal.classList.add('hidden'));
+$('settings-done').addEventListener('click', () => settingsModal.classList.add('hidden'));
+
+$('btn-clear-cache').addEventListener('click', async () => {
+  await clearCache(false);
+  $('settings-modal').classList.add('hidden');
+});
+
+$('btn-clear-all').addEventListener('click', async () => {
+  await clearCache(true);
+  $('settings-modal').classList.add('hidden');
+});
+
+$('btn-choose').addEventListener('click', async () => {
+  const res = await api.chooseFolder();
+  if (res.ok) {
+    $('out-dir').value = res.dir;
+    toast(t('settings.folderChanged'), 'ok');
+  }
+});
+
+$('auto-sniff').addEventListener('change', async (e) => {
+  await api.setSettings({ autoSniff: e.target.checked });
+});
+
+$('adblock-toggle').addEventListener('change', async (e) => {
+  await api.setSettings({ adblock: e.target.checked });
+});
+
+$('split-rec').addEventListener('change', async (e) => {
+  await api.setSettings({ splitRecordings: e.target.checked });
+  splitEnabled = e.target.checked;
+  renderSplitToggle();
+});
+
+if (btnLanguage) {
+  btnLanguage.addEventListener('click', async () => {
+    const lang = currentLang === 'ar' ? 'en' : 'ar';
+    try { await api.setSettings({ lang }); } catch { /* ignore */ }
+    applyUiLanguage(lang);
+    for (const g of groups.values()) updateGroupMeta(g);
+    const name = t(lang === 'ar' ? 'settings.lang.ar' : 'settings.lang.en');
+    toast(t('settings.languageToast', { name }), 'ok');
+  });
+}
+
+$('language-select').addEventListener('change', async (e) => {
+  const lang = e.target.value === 'ar' ? 'ar' : 'en';
+  await api.setSettings({ lang });
+  applyUiLanguage(lang);
+  for (const g of groups.values()) updateGroupMeta(g);
+  toast(t('settings.languageToast', { name: t(lang === 'ar' ? 'settings.lang.ar' : 'settings.lang.en') }), 'ok');
+});
+
+btnFolder.addEventListener('click', () => api.openFolder(null));
+
+/* ------------------------------- History ------------------------------- */
+
+async function renderHistory() {
+  const list = await api.history();
+  const box = $('history-list');
+  box.innerHTML = '';
+  if (!list.length) {
+    const p = document.createElement('p');
+    p.style.color = '#8b9cb3';
+    p.style.fontSize = '12px';
+    p.textContent = t('history.empty');
+    box.appendChild(p);
+    return;
+  }
+  for (const item of list) {
+    const row = document.createElement('div');
+    row.className = 'history-item';
+    const name = document.createElement('span');
+    name.textContent = item.filename;
+    name.title = item.title && item.title !== item.filename ? `${item.title}\n${item.path}` : item.path;
+    const when = document.createElement('small');
+    when.textContent = new Date(item.at).toLocaleDateString('ar');
+    const btn = document.createElement('button');
+    btn.className = 'ghost-btn';
+    btn.textContent = t('common.open');
+    btn.addEventListener('click', () => api.openFolder(item.path));
+    row.append(name, when, btn);
+    box.appendChild(row);
+  }
+}
+
+$('btn-history').addEventListener('click', async () => {
+  settingsModal.classList.add('hidden');
+  historyModal.classList.remove('hidden');
+  await renderHistory();
+});
+$('history-close').addEventListener('click', () => historyModal.classList.add('hidden'));
+$('history-clear').addEventListener('click', async () => {
+  await api.clearHistory();
+  await renderHistory();
+});
+$('history-open-folder').addEventListener('click', () => {
+  api.openFolder(null);
+  historyModal.classList.add('hidden');
+});
+
+/* ------------------------------- Global events ------------------------------- */
+
+api.onNavOpen((url) => navigate(url));
+api.onGuestCrashed(() => {
+  toast(t('page.stopped'), 'err');
+  view.reload();
+});
+
+document.addEventListener('keydown', (e) => {
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === 'l') { e.preventDefault(); address.focus(); address.select(); }
+  if (mod && e.key.toLowerCase() === 'r') { e.preventDefault(); view.reload(); }
+  if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); toggleBookmark(); }
+  if (mod && e.shiftKey && e.key.toLowerCase() === 'r') {
+    e.preventDefault();
+    view.reloadIgnoringCache();
+    toast(t('nav.hardReloadToast'));
+  }
+  if (mod && e.shiftKey && (e.key === 'Delete' || e.key === 'Backspace')) {
+    e.preventDefault();
+    clearCache(false);
+  }
+  if (e.key === 'Escape') {
+    closeDrawer();
+    settingsModal.classList.add('hidden');
+    historyModal.classList.add('hidden');
+  }
+});
+
+/* ------------------------------- Init ------------------------------- */
+
+(async function init() {
+  try {
+    const settings = await api.getSettings();
+    appVersion = settings.version || '';
+    if (settings.lang === 'ar') applyUiLanguage('ar'); else applyUiLanguage('en');
+    const versionEl = $('brand-version');
+    if (versionEl) { versionEl.textContent = 'v' + appVersion; versionEl.title = t('settings.version') + ' ' + appVersion; }
+    applyTitle('');
+  } catch { /* ignore */ }
+  try { playerToken = await api.playerToken(); } catch { /* ignore */ }
+  try {
+    bookmarks = await api.bookmarks();
+    renderBookmarksBar();
+  } catch { /* ignore */ }
+  try {
+    const list = await api.getStreams();
+    list.forEach(addStream);
+  } catch { /* ignore */ }
+  updateCounters();
+  syncNav();
+})();

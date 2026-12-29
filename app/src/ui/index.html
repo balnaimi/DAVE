@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; script-src 'self'; frame-src *;" />
+  <title>DAVE</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Icon sprite (Lucide-style strokes) -->
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-reload" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6"/><path d="M20 5v6h-6"/></symbol>
+    <symbol id="i-hard-reload" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6"/><path d="M20 5v6h-6"/><path d="M4 19l4-4"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3l2.7 5.7 6.3.9-4.6 4.4 1.1 6.3L12 17.4 6.5 20.3l1.1-6.3L3 9.6l6.3-.9z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.4-2.9 7.4-7 9-4.1-1.6-7-4.6-7-9V6z"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M4 12h10"/><path d="M4 17h13"/></symbol>
+    <symbol id="i-record" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-split" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.8"/><circle cx="6" cy="18" r="2.8"/><path d="M8.4 8.4L20 20"/><path d="M8.4 15.6L20 4"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 6h9"/><path d="M17 6h3"/><path d="M4 12h3"/><path d="M11 12h9"/><path d="M4 18h11"/><path d="M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v10"/><path d="M8 10l4 4 4-4"/><path d="M5 19h14"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4L11 13"/><path d="M19 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V5h6v2"/><path d="M6 7l1 12h10l1-12"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16"/><path d="M12 4c3 3 3 13 0 16"/><path d="M12 4c-3 3-3 13 0 16"/></symbol>
+    <symbol id="i-error" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4"/><path d="M12 17h.01"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h4"/><path d="M9 13h6"/><path d="M9 17h6"/></symbol>
+    <symbol id="i-audio" viewBox="0 0 24 24"><path d="M4 14v-4"/><path d="M8 18V6"/><path d="M12 16V8"/><path d="M16 19V5"/><path d="M20 14v-4"/></symbol>
+  </svg>
+
+  <div id="app">
+    <header id="topbar">
+      <div class="brand">
+        <span class="brand-mark"><img src="icon.svg" alt="" /></span>
+        <span class="brand-name">DAVE</span>
+        <span class="brand-version" id="brand-version">v—</span>
+      </div>
+
+      <div class="nav-group">
+        <button id="btn-back" class="icon-btn" type="button" data-i18n-title="nav.back" data-i18n-aria="nav.back"><svg class="ic"><use href="#i-back"/></svg></button>
+        <button id="btn-forward" class="icon-btn" type="button" data-i18n-title="nav.forward" data-i18n-aria="nav.forward"><svg class="ic"><use href="#i-forward"/></svg></button>
+        <button id="btn-reload" class="icon-btn" type="button" data-i18n-title="nav.reload" data-i18n-aria="nav.reload"><svg class="ic"><use href="#i-reload"/></svg></button>
+        <button id="btn-hard-reload" class="icon-btn" type="button" data-i18n-title="nav.hardReload" data-i18n-aria="nav.hardReload"><svg class="ic"><use href="#i-hard-reload"/></svg></button>
+        <button id="btn-home" class="icon-btn" type="button" data-i18n-title="nav.home" data-i18n-aria="nav.home"><svg class="ic"><use href="#i-home"/></svg></button>
+      </div>
+
+      <form id="address-form" autocomplete="off">
+        <svg class="ic lock"><use href="#i-lock"/></svg>
+        <input id="address" type="text" spellcheck="false" data-i18n-placeholder="address.placeholder" />
+        <button id="btn-bookmark" class="icon-btn tiny" type="button" data-i18n-title="bookmark.add" data-i18n-aria="bookmark.add"><svg class="ic"><use href="#i-star"/></svg></button>
+        <div id="load-indicator" class="spinner hidden"></div>
+      </form>
+
+      <div class="actions">
+        <button id="btn-adblock" class="chip shield" type="button" data-i18n-title="adblock.button" data-i18n-aria="adblock.button"><svg class="ic"><use href="#i-shield"/></svg><b id="adblock-count">0</b></button>
+        <button id="btn-record" class="chip record" type="button" data-i18n-title="record.title"><svg class="ic"><use href="#i-record"/></svg><b data-i18n="record.button">Record</b></button>
+        <button id="btn-split-toggle" class="chip split" type="button" aria-pressed="false"><svg class="ic"><use href="#i-split"/></svg><b data-i18n="split.label">Split</b><span class="status-dot"></span></button>
+        <select id="record-format" class="chip select" data-i18n-title="format.label" data-i18n-aria="format.label">
+          <option value="webm" data-i18n="format.webm">WebM</option>
+          <option value="mp3" data-i18n="format.mp3">MP3</option>
+          <option value="m4a" data-i18n="format.m4a">M4A</option>
+          <option value="wav" data-i18n="format.wav">WAV</option>
+        </select>
+        <button id="btn-streams" class="chip" type="button" data-i18n-title="links.title"><svg class="ic"><use href="#i-list"/></svg><span data-i18n="links.button">Links</span><b id="stream-count">0</b></button>
+        <button id="btn-language" class="chip lang" type="button" data-i18n-title="language.switchToAr"><svg class="ic"><use href="#i-globe"/></svg><b id="lang-code">EN</b></button>
+        <button id="btn-folder" class="icon-btn" type="button" data-i18n-title="folder.title" data-i18n-aria="folder.title"><svg class="ic"><use href="#i-folder"/></svg></button>
+        <button id="btn-settings" class="icon-btn" type="button" data-i18n-title="settings.title" data-i18n-aria="settings.title"><svg class="ic"><use href="#i-settings"/></svg></button>
+      </div>
+    </header>
+
+    <div id="bookmarks-bar" class="hidden">
+      <div id="bookmarks-list"></div>
+      <button id="bookmarks-all" class="bm-manage" type="button" data-i18n-title="bookmark.manage"><svg class="ic"><use href="#i-chevron"/></svg></button>
+    </div>
+
+    <div id="workspace">
+      <aside id="sidebar">
+        <div class="side-head">
+          <h2 data-i18n="sidebar.title">Video links</h2>
+          <p data-i18n="sidebar.subtitle">Grouped by page — quality copies collapsed</p>
+        </div>
+
+        <div id="stream-list"></div>
+
+        <div id="empty-state">
+          <div class="empty-icon"><svg class="ic"><use href="#i-list"/></svg></div>
+          <h3 data-i18n="sidebar.emptyTitle">No links yet</h3>
+          <p data-i18n="sidebar.emptyDesc">Open a site, play the video for a few seconds, and the link will appear here automatically.</p>
+          <ul class="tips">
+            <li data-i18n="sidebar.tip1">Prefer picking the quality from the site player before playing.</li>
+            <li data-i18n="sidebar.tip2">Nothing showing? Reload the page and play the video again.</li>
+            <li data-i18n="sidebar.tip3">DRM-encrypted video is not supported by the app.</li>
+          </ul>
+        </div>
+
+        <button id="past-toggle" class="past-toggle hidden" type="button">
+          <span data-i18n="sidebar.previous">Previous page links</span>
+          <b id="past-count">0</b>
+        </button>
+
+        <div class="side-foot">
+          <span id="segment-count" data-i18n="sidebar.noStream">No stream detected yet</span>
+          <button id="btn-clear" class="ghost-btn" type="button" data-i18n="sidebar.clear">Clear list</button>
+        </div>
+
+        <section id="downloads" class="side-section">
+          <div class="dl-head"><span data-i18n="downloads.title">Downloads</span></div>
+          <div id="dl-list"></div>
+        </section>
+      </aside>
+
+      <main id="stage">
+        <webview id="view" src="start.html" partition="persist:blob-video" allowpopups plugins></webview>
+        <div id="page-loading" class="hidden"><div class="bar"></div></div>
+      </main>
+    </div>
+
+    <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 data-i18n="settings.title">Settings</h2>
+          <button id="settings-close" class="icon-btn small" type="button" data-i18n-aria="common.close"><svg class="ic"><use href="#i-close"/></svg></button>
+        </div>
+
+        <div class="modal-section">
+          <label class="field">
+            <span data-i18n="settings.folder">Download folder</span>
+            <div class="row">
+              <input id="out-dir" type="text" readonly />
+              <button id="btn-choose" class="btn" type="button" data-i18n="common.change">Change</button>
+            </div>
+          </label>
+
+          <label class="field switch-field">
+            <span data-i18n="settings.autoSniff">Auto-detect links</span>
+            <input id="auto-sniff" type="checkbox" />
+          </label>
+
+          <label class="field switch-field">
+            <span data-i18n="settings.adblock">Block ads and trackers</span>
+            <input id="adblock-toggle" type="checkbox" />
+          </label>
+
+          <label class="field switch-field">
+            <span data-i18n="settings.split">Auto-split recordings on track change (approximate)</span>
+            <input id="split-rec" type="checkbox" />
+          </label>
+        </div>
+
+        <div class="modal-section">
+          <label class="field">
+            <span data-i18n="settings.format">Recording format</span>
+            <div class="row">
+              <select id="record-format-settings" class="dark-select">
+                <option value="webm" data-i18n="format.webm.long">WebM (Opus) — smallest</option>
+                <option value="mp3" data-i18n="format.mp3.long">MP3 — plays everywhere (car &amp; older players)</option>
+                <option value="m4a" data-i18n="format.m4a.long">M4A (AAC) — high quality, smaller</option>
+                <option value="wav" data-i18n="format.wav.long">WAV — lossless (large)</option>
+              </select>
+            </div>
+            <p class="field-hint" data-i18n="settings.formatHint">Recordings and split parts are converted to this format on save.</p>
+          </label>
+
+          <label class="field">
+            <span data-i18n="settings.language">Language</span>
+            <div class="row">
+              <select id="language-select" class="dark-select">
+                <option value="en" data-i18n="settings.lang.en">English</option>
+                <option value="ar" data-i18n="settings.lang.ar">Arabic</option>
+              </select>
+            </div>
+            <p class="field-hint" data-i18n="settings.languageHint">Interface language. English is the default.</p>
+          </label>
+        </div>
+
+        <div class="modal-section">
+          <span class="section-label" data-i18n="settings.maintenance">Maintenance</span>
+          <div class="row buttons-row">
+            <button id="btn-clear-cache" class="btn" type="button" data-i18n="settings.clearCache">Clear cache</button>
+            <button id="btn-clear-all" class="btn danger" type="button" data-i18n="settings.clearCookies">Clear cache + cookies</button>
+          </div>
+          <p class="field-hint" data-i18n="settings.cacheHint">“Clear cache” fixes broken pages and keeps you signed in.</p>
+        </div>
+
+        <div class="about">
+          <div><span data-i18n="settings.version">Version</span><b id="about-version">—</b></div>
+          <div><span data-i18n="settings.ytdlp">yt-dlp</span><b id="about-ytdlp">—</b></div>
+          <div><span data-i18n="settings.ffmpeg">ffmpeg</span><b id="about-ffmpeg">—</b></div>
+          <div><span data-i18n="settings.license">License</span><b>GPL-3.0-or-later</b></div>
+          <div><span data-i18n="settings.contact">Contact</span><b>bghub@balnaimi.com</b></div>
+          <div><span data-i18n="settings.source">Source code</span><b>github.com/balnaimi/DAVE</b></div>
+        </div>
+
+        <div class="modal-foot">
+          <button id="btn-history" class="ghost-btn" type="button" data-i18n="settings.history">Download history</button>
+          <button id="settings-done" class="btn primary" type="button" data-i18n="settings.done">Done</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="history-modal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 data-i18n="history.title">Download history</h2>
+          <button id="history-close" class="icon-btn small" type="button" data-i18n-aria="common.close"><svg class="ic"><use href="#i-close"/></svg></button>
+        </div>
+        <div id="history-list" class="history-list"></div>
+        <div class="modal-foot">
+          <button id="history-clear" class="ghost-btn" type="button" data-i18n="history.clear">Clear history</button>
+          <button id="history-open-folder" class="btn" type="button" data-i18n="history.openFolder">Open folder</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="bookmarks-modal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-card wide">
+        <div class="modal-head">
+          <h2 data-i18n="bookmarks.title">Bookmarks</h2>
+          <button id="bookmarks-close" class="icon-btn small" type="button" data-i18n-aria="common.close"><svg class="ic"><use href="#i-close"/></svg></button>
+        </div>
+        <div class="bm-toolbar">
+          <button id="bm-add-current" class="btn primary" type="button" data-i18n="bookmarks.addCurrent">Add current page</button>
+          <span id="bm-count" class="bm-count">0</span>
+          <button id="bm-clear" class="ghost-btn" type="button" data-i18n="bookmarks.clear">Clear all</button>
+        </div>
+        <div id="bm-list" class="bm-list"></div>
+        <div class="modal-foot">
+          <button id="bm-done" class="btn" type="button" data-i18n="bookmarks.done">Done</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast-wrap"></div>
+  </div>
+
+  <script src="locales.js"></script>
+  <script src="i18n.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>

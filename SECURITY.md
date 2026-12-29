@@ -1,0 +1,27 @@
+# Security Policy
+
+## Supported versions
+
+The latest release of DAVE is supported with security fixes.
+
+## Reporting a vulnerability
+
+Please do not open a public issue for security problems. Email **bghub@balnaimi.com** with:
+
+- a description of the issue and its impact;
+- steps to reproduce (proof of concept if possible);
+- the DAVE version and Linux distribution (`~/.local/bin/dave --info` output is helpful).
+
+You will receive a reply as soon as possible. Please allow time for a fix before public disclosure.
+
+## Scope
+
+DAVE is a local desktop application. It runs an embedded Chromium browser, uses a custom
+`bvmedia://` media proxy restricted by a per-session token, and bundles ad-blocking filter lists.
+Reports about sandbox escapes, proxy token leakage, path traversal in downloads, or unexpected
+remote code execution are especially welcome.
+
+## Third-party components
+
+Electron/Chromium, Widevine CDM, yt-dlp, ffmpeg, hls.js and filter lists are third-party
+components with their own security processes. See `THIRD_PARTY_NOTICES.md`.

@@ -1,0 +1,150 @@
+# Changelog
+
+All notable changes to DAVE. Versions follow [Semantic Versioning](https://semver.org/):
+`MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
+Entries from the previous UI/language era are summarized.
+
+## [5.0.0] — 2026-12-29
+
+### Breaking changes
+- Licensed DAVE under **GPL-3.0-or-later** (replacing MIT) and added the full license text.
+- Project renamed consistently across the app, launcher, installer, and package metadata;
+  contact address added (`bghub@balnaimi.com`).
+- Desktop-only statement: fixed 1240 × 720 minimum window, no mobile/web targets.
+
+### Features
+- Visible **EN/AR** language button in the toolbar (English default; Arabic loaded from the translation file).
+- Settings → About now shows license, contact and source links.
+- New **website** (GitHub Pages) with English default and an Arabic toggle.
+- Refreshed ad-block filter lists; removed non-English rules to keep the repository English-only.
+- GitHub project infrastructure: README, changelog, contribution/security/code-of-conduct policies,
+  issue and pull-request templates, CI syntax checks and release assets.
+
+### Runtime updates
+- ffmpeg upgraded to the **9.1** stable branch build (BtbN, GPL).
+- Electron 45.5.0 (castLabs, Widevine), hls.js 1.7.5, @ghostery/adblocker 2.20.3 and yt-dlp 2026.12.12 remain at their latest stable versions.
+
+---
+
+## [4.2.0] — 2026-12-26
+
+### Features
+- Desktop-only UI: removed responsive/mobile breakpoints and viewport-scaled layout, fixed desktop sidebar and modal sizes, minimum window 1240x720
+
+---
+
+## [4.1.0] — 2026-12-25
+
+### Features
+- New unified brand icon (letter D + play mark) applied consistently to the app, launcher, window, AppImage, top bar and start page
+
+---
+
+## [4.0.1] — 2026-12-25
+
+### Fixes
+- Center the start-page brand (icon + DAVE + tagline) above the search box
+
+---
+
+## [4.0.0] — 2026-12-25
+
+### Breaking changes
+- Full rename to DAVE: launcher command ~/.local/bin/dave, install dir ~/.local/lib/dave, AppImage binary and desktop entry named dave, user data moved to ~/.config/DAVE with automatic migration from Blob Browser
+
+---
+
+## [3.0.0] — 2026-12-25
+
+### Breaking changes
+- **Complete UI rebuild** (v3): new layout, design system, SVG icon sprite, RTL/LTR aware.
+- **English is the default UI language**; Arabic UI is opt-in in Settings → Language.
+- All user-facing strings moved to `src/ui/locales.js`. Code, comments and docs are English-only.
+- Version badge added to the top bar.
+
+### Features
+- Language picker (English/Arabic) with live DOM translation and webview-page injection.
+- Unified i18n for app shell, start page, clean player, context menus and dialogs.
+
+## [2.10.0] — 2026-12-25
+
+### Features
+- Renamed the application to **DAVE — Download And View Easily / Download Audio Video Everywhere**.
+- New AppImage name (`DAVE-<version>-x86_64.AppImage`) and desktop entry.
+
+## [2.9.0] — 2026-12-25
+
+### Features
+- Recording format selector: WebM (Opus), MP3 320 kbps, M4A (AAC 256), WAV; applies to recordings and split parts.
+- Format selector in the toolbar and in Settings.
+
+## [2.8.1] — 2026-12-24
+
+### Fixes
+- Persist the `splitRecordings` setting in `settings:set` (the button previously only changed its appearance).
+- Save switch boundaries next to recordings (`*.segments.json`).
+- Fix console-message parsing in the webview guest.
+
+## [2.8.0] — 2026-12-24
+
+### Features
+- UI refresh with IBM Plex Sans Arabic; toolbar Split button; start page rebuilt.
+
+## [2.7.2] — 2026-12-24
+
+### Fixes
+- Split boundary now uses the media element `emptied` event, landing inside the track gap.
+
+## [2.7.1] — 2026-12-24
+
+### Fixes
+- Auto-split is optional and **off by default** (single complete recording).
+- Approximate boundary improved using the new source's `currentTime`.
+
+## [2.7.0] — 2026-12-24
+
+### Features
+- Automatic splitting at source-switch boundaries.
+
+## [2.6.1] — 2026-12-24
+
+### Fixes
+- Recording continues across tracks when the site reuses the same audio element and swaps its source.
+- Shadow DOM / iframe source scanning.
+
+## [2.6.0] — 2026-12-24
+
+### Features
+- Continuous recording across sequential tracks via WebAudio mixing; timer and UI state sync.
+
+## [2.5.0] — 2026-12-24
+
+### Features
+- Fixed sidebar layout (links + downloads) instead of a toggle drawer/bottom bar.
+- Updated Electron 45.5.0, hls.js 1.7.5, yt-dlp 2026.12.12.
+
+## [2.4.0] — 2026-12-24
+
+### Features
+- Player recorder button for protected/encrypted audio.
+
+## [2.3.0] — 2026-11-18
+
+### Features
+- Arabic browsing locale, pdf viewer support.
+
+## [2.2.0] — 2026-11-18
+
+### Features
+- Clear cache options, hard reload (Ctrl+Shift+R), ignore-cache menu item.
+
+## [2.0.0–2.1.9] — 2026-11-02 to 2026-11-18
+
+### Fixes
+- Fixed startup sandbox/GPU failures on Bazzite/SELinux (removed `CHROME_DESKTOP`, extracted installer).
+- SVG icons replacing glyphs, bookmark manager, search start page, dark RTL UI.
+
+## Earlier versions
+
+Detect-and-download prototype (Blob Video): yt-dlp/ffmpeg bundling, HLS/DASH sniffing and download, DRM notice
+(no DRM decryption), progressive UI improvements.

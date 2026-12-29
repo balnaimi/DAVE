@@ -1,0 +1,44 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: JavaScript syntax
+        run: |
+          node --check app/src/main.js
+          node --check app/src/preload.js
+          node --check app/src/ui/renderer.js
+          node --check app/src/ui/player.js
+          node --check app/src/ui/locales.js
+          node --check app/src/ui/i18n.js
+          node --check docs/app.js
+      - name: Shell syntax
+        run: |
+          for f in scripts/*.sh app/build-appimage.sh app/install.sh run-app.sh; do bash -n "$f"; done
+      - name: JSON validity
+        run: |
+          node -e "JSON.parse(require('fs').readFileSync('app/package.json','utf8')); JSON.parse(require('fs').readFileSync('docs/i18n/ar.json','utf8')); console.log('JSON OK')"
+      - name: Website translation keys
+        run: |
+          node - <<'NODE'
+          const fs = require('fs');
+          const html = fs.readFileSync('docs/index.html', 'utf8');
+          const keys = [...html.matchAll(/data-i18n="([^"]+)"/g)].map((m) => m[1]);
+          const ar = JSON.parse(fs.readFileSync('docs/i18n/ar.json', 'utf8'));
+          const missing = keys.filter((k) => !(k in ar));
+          if (missing.length) { console.error('Missing translations:', missing); process.exit(1); }
+          console.log(keys.length + ' website keys covered');
+          NODE

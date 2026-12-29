@@ -1,0 +1,19 @@
+# dependencies & build output
+node_modules/
+app/node_modules/
+app/dist/
+app/.appdir/
+.cache/
+.tmp/
+*.log
+
+# fetched runtime binaries (run scripts/fetch-deps.sh)
+app/resources/bin/
+app/resources/widevine/
+
+# local/editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

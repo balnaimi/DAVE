@@ -1,0 +1,20 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>adblock selftest</title>
+  <script src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
+  <script src="https://www.google-analytics.com/analytics.js"></script>
+  <script src="https://securepubads.g.doubleclick.net/tag/js/gpt.js"></script>
+</head>
+<body>
+  <h3>adblock selftest</h3>
+  <img src="https://example.com/ok.png" alt="legit" />
+  <script>
+    window.__media = 'pending';
+    fetch('https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8')
+      .then((r) => { window.__media = 'ok:' + r.status; })
+      .catch((e) => { window.__media = 'err:' + e.message; });
+  </script>
+</body>
+</html>

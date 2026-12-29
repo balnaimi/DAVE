@@ -1,0 +1,71 @@
+# DAVE — technical guide
+
+Electron desktop app around **yt-dlp** and **ffmpeg**; no runtime dev dependencies.
+
+License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.com.
+
+## Runtime
+
+- Electron **45.5.0** (castLabs, Widevine-ready), Chromium 156, Node 24 (bundled runtime).
+- Node/npm are used for build and development only.
+- Browser language preference is supplied by `AppRun` (`LANGUAGE=ar:en`) for a consistent web identity; the UI
+  language is independent (toolbar EN/AR button or Settings → Language, stored in `settings.lang`, default `en`).
+- Desktop only: Linux x86_64. Minimum window 1240×720, fixed desktop layout without responsive/mobile breakpoints.
+
+## Main process (`src/main.js`)
+
+- Single window; `<webview>` using partition `persist:blob-video`.
+- Link detection via `session.webRequest`; deduped stream records; HLS master variants hidden.
+- Custom privileged scheme `bvmedia://` proxy for media (token-gated, cookie copying, three header profiles).
+- Ad blocking engine: `@ghostery/adblocker`; never blocks media URLs or verification infrastructure.
+- Downloads: bundled `yt-dlp` + `ffmpeg`; sequential names (`video01.mp4`), temp folders, progress events.
+- Recording: page-side `MediaRecorder` audio arrives as `bv-rec-*` downloads.
+  - Converted with ffmpeg to `webm` (remux + duration), `mp3` (320k), `m4a` (AAC 256k), `wav`.
+  - Optional split at source-switch boundaries via `record:split` (`-ss` after `-i`, then stream copy).
+  - Sidecar `*.segments.json` stores boundaries.
+- Localisation: `require('./ui/locales.js')`; `t(key)` for context menus and dialogs, selected by `settings.lang`.
+
+## UI (`src/ui/`)
+
+- `index.html`, `styles.css`, `renderer.js` — desktop layout with an inline SVG icon sprite and the new brand icon.
+- `locales.js` — English (source) + Arabic dictionaries. **The only file containing Arabic.**
+- `i18n.js` — `t(key, vars)`, `DAVE_SET_LANG(lang)`, static DOM translator (`data-i18n*`), language event.
+- `start.html` and `player.html` include the same locale files; the renderer injects the current language into the webview.
+- The toolbar language button toggles `settings.lang` immediately.
+- Design tokens are CSS variables in `styles.css`; icons use `<svg class="ic"><use href="#i-..."/></svg>`.
+- RTL support uses logical CSS properties (`padding-inline`, `border-inline-end`, ...).
+
+## Build
+
+```bash
+npm ci
+../scripts/fetch-electron.sh 45.5.0
+../scripts/fetch-deps.sh
+./build-appimage.sh
+```
+
+`fetch-electron.sh` replaces `node_modules/electron/dist` with the latest castLabs Widevine build.
+`fetch-deps.sh` fetches yt-dlp, ffmpeg (stable branch build), and Widevine CDM; these binaries are not committed.
+
+## Testing
+
+```bash
+./node_modules/electron/dist/electron --no-sandbox . --audit
+./node_modules/electron/dist/electron --no-sandbox . --ui-test
+```
+
+`--audit` covers package/runtime, Widevine, sniffing, formats, downloads, ad blocking, the player
+(HLS/direct/error), proxy security, cookies, downloads UI, recording + split, history, settings, and
+language switching (including the toolbar button).
+
+## Versioning
+
+Use `scripts/bump-version.sh <patch|minor|major> "note"`. The version lives in `app/package.json` and is shown
+in the top bar and in Settings.
+
+## Third-party licensing
+
+- IBM Plex Sans Arabic: SIL OFL 1.1 (see `src/ui/fonts/OFL.txt`).
+- hls.js: Apache-2.0. @ghostery/adblocker: MPL-2.0. EasyList/EasyPrivacy: their respective terms.
+- yt-dlp: Unlicense. ffmpeg: GPL build. Widevine CDM: proprietary Google terms.
+- Application code: GPL-3.0-or-later. Full notices: ../THIRD_PARTY_NOTICES.md.

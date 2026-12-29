@@ -1,0 +1,146 @@
+<div align="center">
+
+<img src="docs/assets/icon.svg" width="112" alt="DAVE icon" />
+
+# DAVE
+
+**Download And View Easily** · *Download Audio Video Everywhere*
+
+A lightweight, desktop-only browser for capturing, playing, and saving media you are authorized to access.
+
+[Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
+
+![Version](https://img.shields.io/badge/version-5.0.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+
+</div>
+
+---
+
+## What is DAVE?
+
+DAVE is a personal browser for Linux. It looks for media links while you browse, lets you play them in a
+clean built-in player, and saves the media you are allowed to keep. It also includes a recorder for
+audio that a page plays through an in-browser media pipeline, an ad blocker, bookmarks, and download
+history. Everything runs locally on your computer: there is no account, no telemetry, and no cloud
+service.
+
+> DAVE is designed for media you own or are otherwise permitted to save. Respect copyright, the
+> terms of the sites you use, and applicable law. The project does not host, index, or provide any media.
+
+## Highlights
+
+| | |
+|---|---|
+| **Media capture** | Detects media requests (HLS, DASH, direct files) while you browse. |
+| **Clean player** | Plays HLS and direct media with a minimal player, no site scripts, no overlays. |
+| **Downloads** | Merges audio and video, shows progress and history, and saves sequential file names. |
+| **Recorder** | Captures audio that a page plays in real time, including streams decrypted by the page. |
+| **Formats** | Save recordings as WebM/Opus, MP3 (320 kbps), M4A (AAC 256 kbps), or WAV. |
+| **Track splitting** | Optional approximate split when a playlist moves to the next item. |
+| **Ad blocking** | Bundled filter lists; media requests and verification challenges are never blocked. |
+| **Privacy** | Everything is local: settings, bookmarks, cookies, and history stay in your profile. |
+| **Two languages** | English is the default. Switch to Arabic with one toolbar button. |
+| **Desktop only** | Linux x86_64 (Electron). No mobile app, no web app, fixed desktop layout. |
+
+## Install
+
+Pick the latest `.AppImage` from [Releases](https://github.com/balnaimi/DAVE/releases/latest), then:
+
+```bash
+chmod +x DAVE-*.AppImage
+./DAVE-*.AppImage --appimage-extract-and-run
+```
+
+For the best experience on SELinux systems (Bazzite, Fedora), install the extracted copy into your user folder:
+
+```bash
+git clone https://github.com/balnaimi/DAVE.git
+cd DAVE/app
+./install.sh              # installs ~/.local/bin/dave + menu entry
+./install.sh --sandbox    # optional: also install the Chromium SUID sandbox (sudo)
+```
+
+Launch **DAVE** from the application menu or run `~/.local/bin/dave`.
+
+- Minimum window: **1240 × 720** (desktop only).
+- The launcher entry is **DAVE**; the internal command is `dave`.
+
+## Build from source
+
+Requirements: Linux x86_64, Node.js 22+, npm, git, and the usual AppImage build tools (`unzip`, `xdg-utils`, `fuse` optional).
+
+```bash
+git clone https://github.com/balnaimi/DAVE.git
+cd DAVE
+
+# 1. Fetch runtime dependencies (not stored in git): Widevine-enabled Electron, yt-dlp, ffmpeg, Widevine CDM
+./scripts/fetch-electron.sh 45.5.0
+./scripts/fetch-deps.sh
+
+# 2. Install JS deps and build
+cd app
+npm ci
+./build-appimage.sh      # -> dist/DAVE-<version>-x86_64.AppImage
+./install.sh            # optional user install
+```
+
+Pinned runtime components (latest stable at release time):
+
+| Component | Version |
+|---|---|
+| Electron (castLabs, Widevine) | 45.5.0+wvcus |
+| Chromium / Node (bundled) | 156 / 24 |
+| hls.js | 1.7.5 |
+| @ghostery/adblocker | 2.20.3 |
+| yt-dlp | 2026.12.12 |
+| ffmpeg | 9.1 static (GPL build) |
+| Widevine CDM | 4.10.3112.0 |
+
+## Usage
+
+1. Browse to a page with media and play it for a moment.
+2. Open the **Links** panel and choose a quality, then press **Download**.
+3. To save protected/encrypted audio, play the track and use **Record**; use **Split** to store separate
+   tracks, and choose **Format** (MP3 for players that require it).
+4. Switch the interface language at any time with the **EN/AR** button in the toolbar.
+
+### Keyboard shortcuts
+
+`Ctrl+L` address bar · `Ctrl+R` reload · `Ctrl+Shift+R` hard reload · `Ctrl+D` bookmark ·
+`Ctrl+Shift+Delete` clear cache · `Esc` close dialogs.
+
+## Languages
+
+- **English** is the default interface language.
+- **Arabic** is available from the toolbar button, or **Settings → Language**.
+- Every Arabic string lives only in `app/src/ui/locales.js`; the website keeps Arabic in `docs/i18n/ar.json`.
+  The rest of the code, comments, and documentation are English-only.
+
+## Versioning
+
+DAVE uses [Semantic Versioning](https://semver.org/):
+
+| Bump | Use |
+|---|---|
+| **MAJOR** | breaking or structural change (new architecture, incompatible settings, redesign) |
+| **MINOR** | backward-compatible feature or significant UI change |
+| **PATCH** | backward-compatible fix with no interface change |
+
+Every change bumps the version with `./scripts/bump-version.sh <major|minor|patch> "note"`. The version is
+shown in the top bar and in **Settings → Version**, and every GitHub release includes the matching changelog.
+
+## Roadmap ideas
+
+- Tab management and session restore.
+- Per-site capture rules and ignore lists.
+- Editable split markers in the clean player (cut before saving).
+- Batch conversion of existing recordings.
+- Additional UI translations (the translation file is already isolated for this).
+
+## License and third-party notices
+
+DAVE's own source code and documentation are licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE).
+Bundled third-party components keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Widevine CDM is proprietary and subject to its own terms.
+
+Security reports: **bghub@balnaimi.com** — see [SECURITY.md](SECURITY.md).

@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>selftest</title>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
+  <style>body { background:#111; color:#eee; font-family: sans-serif; } video { width: min(100%, 860px); border-radius: 8px; }
+  body { margin: 0; padding: 18px 22px; }</style>
+</head>
+<body>
+  <h3>selftest — hls.js + blob + m3u8</h3>
+  <video id="v" muted playsinline></video>
+  <pre id="log"></pre>
+
+  <script>
+    const video = document.getElementById('v');
+    const probe = document.createElement('video');
+    window.__codecs = {
+      h264: probe.canPlayType('video/mp4; codecs="avc1.42E01E"'),
+      aac: probe.canPlayType('audio/mp4; codecs="mp4a.40.2"'),
+      vp9: probe.canPlayType('video/webm; codecs="vp9"'),
+      hls_native: probe.canPlayType('application/vnd.apple.mpegurl'),
+    };
+
+    const SRC = 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8';
+    let hls = null;
+
+    if (window.Hls && window.Hls.isSupported()) {
+      hls = new window.Hls({ enableWorker: true, lowLatencyMode: false });
+      hls.loadSource(SRC);
+      hls.attachMedia(video);
+      hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        video.play().catch(() => {});
+      });
+    } else {
+      video.src = SRC;
+      video.play().catch(() => {});
+    }
+
+    window.__probe = () => ({
+      playing: video.readyState >= 2 && !video.paused,
+      readyState: video.readyState,
+      currentTime: video.currentTime,
+      videoWidth: video.videoWidth,
+      videoHeight: video.videoHeight,
+      srcIsBlob: String(video.src).startsWith('blob:'),
+      codecs: window.__codecs,
+      hlsSupported: Boolean(window.Hls && window.Hls.isSupported()),
+    });
+  </script>
+</body>
+</html>

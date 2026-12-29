@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; script-src 'self' 'unsafe-inline';" />
+  <title>DAVE</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <style>
+    @font-face { font-family: 'IBM Plex Sans Arabic'; font-style: normal; font-weight: 400; font-display: swap; src: url('fonts/plex-ar-latin-400.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+    @font-face { font-family: 'IBM Plex Sans Arabic'; font-style: normal; font-weight: 600; font-display: swap; src: url('fonts/plex-ar-latin-600.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+    @font-face { font-family: 'IBM Plex Sans Arabic'; font-style: normal; font-weight: 400; font-display: swap; src: url('fonts/plex-ar-arabic-400.woff2') format('woff2'); unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC; }
+    @font-face { font-family: 'IBM Plex Sans Arabic'; font-style: normal; font-weight: 600; font-display: swap; src: url('fonts/plex-ar-arabic-600.woff2') format('woff2'); unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC; }
+    :root { --bg: #070b12; --text: #e9f0fa; --muted: #8b9db6; --muted-2: #5d6f87; --line: #1b2839; --line-strong: #2a3d56; --accent: #4c8dff; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+      background:
+        radial-gradient(900px 520px at 50% -10%, rgba(76,141,255,.22), transparent 62%),
+        radial-gradient(720px 420px at 6% 108%, rgba(52,211,153,.10), transparent 60%),
+        radial-gradient(600px 380px at 96% 100%, rgba(124,92,255,.10), transparent 60%),
+        var(--bg);
+      color: var(--text); padding: 40px 20px 60px;
+      font-family: 'IBM Plex Sans Arabic', 'Noto Sans Arabic', system-ui, sans-serif;
+    }
+    .brand { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+    .brand > div { display: flex; flex-direction: column; align-items: center; }
+    .logo { width: 64px; height: 64px; border-radius: 18px; display: block; box-shadow: 0 16px 40px rgba(76,141,255,.35); }
+    .brand h1 { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: .5px; text-align: center; }
+    .brand p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); text-align: center; }
+    .search-wrap { width: 720px; }
+    form.search { display: flex; align-items: center; gap: 8px; height: 62px; padding: 0 8px 0 18px; background: rgba(12, 20, 32, .85); border: 1px solid var(--line); border-radius: 18px; backdrop-filter: blur(14px); transition: border-color .15s, box-shadow .15s, background .15s; }
+    html[dir='rtl'] form.search { padding: 0 18px 0 8px; }
+    form.search:focus-within { border-color: rgba(76,141,255,.6); box-shadow: 0 0 0 5px rgba(76,141,255,.12), 0 20px 50px rgba(0,0,0,.35); background: rgba(13, 21, 34, .92); }
+    form.search svg { width: 20px; height: 20px; fill: none; stroke: #5d7591; stroke-width: 1.8; stroke-linecap: round; }
+    input#q { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 16px; padding: 0 6px; }
+    input#q::placeholder { color: #5b6b82; }
+    button.go { height: 44px; padding: 0 22px; border: 0; border-radius: 12px; background: linear-gradient(180deg, #5b97ff, #3b7bf0); color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 8px 22px rgba(59,123,240,.3); transition: filter .15s, transform .1s; }
+    button.go:hover { filter: brightness(1.08); }
+    button.go:active { transform: translateY(1px); }
+    .engines { display: flex; gap: 8px; justify-content: center; margin-top: 14px; }
+    .engine { border: 1px solid var(--line); background: rgba(12,20,32,.7); color: var(--muted); padding: 6px 14px; border-radius: 20px; font: inherit; font-size: 12px; cursor: pointer; transition: all .15s; }
+    .engine:hover { color: var(--text); border-color: var(--line-strong); }
+    .engine.active { color: #d7e6ff; border-color: rgba(76,141,255,.55); background: rgba(76,141,255,.12); }
+    .shortcuts { display: flex; gap: 10px; justify-content: center; width: 720px; }
+    .shortcut { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 13px; background: linear-gradient(180deg, rgba(255,255,255,.045), rgba(255,255,255,.015)); border: 1px solid var(--line); color: #c3d2e6; text-decoration: none; font-size: 12.5px; transition: all .15s; }
+    .shortcut:hover { border-color: var(--line-strong); background: #101a28; transform: translateY(-1px); }
+    .shortcut svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .hint { color: var(--muted-2); font-size: 11.5px; text-align: center; line-height: 2; max-width: 720px; }
+  </style>
+</head>
+<body>
+  <div class="brand">
+    <img class="logo" src="icon.svg" alt="" />
+    <div>
+      <h1>DAVE</h1>
+      <p data-i18n="start.tagline">Download And View Easily · Download Audio Video Everywhere</p>
+    </div>
+  </div>
+
+  <div class="search-wrap">
+    <form class="search" id="search-form" action="https://www.google.com/search" method="get" target="_self">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input id="q" name="q" type="search" autofocus autocomplete="off" spellcheck="false" data-i18n-placeholder="start.placeholder" placeholder="Search the web or type a URL…" />
+      <button class="go" type="submit" data-i18n="start.search">Search</button>
+    </form>
+
+    <div class="engines">
+      <button class="engine active" data-action="https://www.google.com/search" data-param="q">Google</button>
+      <button class="engine" data-action="https://duckduckgo.com/" data-param="q">DuckDuckGo</button>
+      <button class="engine" data-action="https://www.bing.com/search" data-param="q">Bing</button>
+      <button class="engine" data-action="https://www.youtube.com/results" data-param="search_query">YouTube</button>
+    </div>
+  </div>
+
+  <div class="shortcuts">
+    <a class="shortcut" href="https://www.youtube.com/" target="_self"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="4"/><path d="M10 9l5 3-5 3z" fill="currentColor" stroke="none"/></svg> YouTube</a>
+    <a class="shortcut" href="https://x.com/" target="_self"><svg viewBox="0 0 24 24"><path d="M5 5l14 14"/><path d="M19 5L5 19"/></svg> X</a>
+    <a class="shortcut" href="https://www.facebook.com/" target="_self"><svg viewBox="0 0 24 24"><path d="M14 8h2V5h-2a3 3 0 0 0-3 3v2H9v3h2v6h3v-6h2l.5-3H14V8.5A.5.5 0 0 1 14.5 8z" fill="currentColor" stroke="none"/></svg> Facebook</a>
+    <a class="shortcut" href="https://www.instagram.com/" target="_self"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="5"/><circle cx="12" cy="12" r="3.6"/><circle cx="16.7" cy="7.3" r="1" fill="currentColor" stroke="none"/></svg> Instagram</a>
+    <a class="shortcut" href="https://www.tiktok.com/" target="_self"><svg viewBox="0 0 24 24"><path d="M14 5v9.5a3.5 3.5 0 1 1-3-3.46"/><path d="M14 5c.4 2.2 1.9 3.7 4 4"/></svg> TikTok</a>
+    <a class="shortcut" href="https://github.com/" target="_self"><svg viewBox="0 0 24 24"><path d="M9 8l-4 4 4 4"/><path d="M15 8l4 4-4 4"/></svg> GitHub</a>
+  </div>
+
+  <p class="hint" data-i18n="start.how">How it works: open a video page → play it for a moment → links appear in the sidebar → choose a quality and press Download.</p>
+  <p class="hint" data-i18n="start.tips">Right-click for copy/paste · Ctrl+L to focus the address bar · Ctrl+D to bookmark.</p>
+
+  <script src="locales.js"></script>
+  <script src="i18n.js"></script>
+  <script>
+    const form = document.getElementById('search-form');
+    const input = document.getElementById('q');
+
+    function selectEngine(btn) {
+      document.querySelectorAll('.engine').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      form.setAttribute('action', btn.dataset.action);
+      input.setAttribute('name', btn.dataset.param);
+      input.focus();
+    }
+
+    document.querySelectorAll('.engine').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        selectEngine(btn);
+      });
+    });
+
+    form.addEventListener('submit', (e) => {
+      const value = input.value.trim();
+      if (!value) { e.preventDefault(); return; }
+      const looksLikeUrl = /^(https?:\/\/)/i.test(value) || /^[\w-]+(\.[\w-]+)+([/?#].*)?$/.test(value);
+      if (looksLikeUrl) {
+        e.preventDefault();
+        const target = /^https?:\/\//i.test(value) ? value : 'https://' + value;
+        window.location.href = target;
+      }
+    });
+
+    window.addEventListener('load', () => input.focus());
+  </script>
+</body>
+</html>
