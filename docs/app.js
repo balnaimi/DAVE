@@ -11,6 +11,8 @@
 
   const nodes = Array.from(document.querySelectorAll('[data-i18n]'));
   const originals = new Map(nodes.map((el) => [el, el.textContent]));
+  const altNodes = Array.from(document.querySelectorAll('[data-i18n-alt]'));
+  const originalAlts = new Map(altNodes.map((el) => [el, el.getAttribute('alt') || '']));
   const originalTitle = document.title;
   const buttonAria = root ? root.getAttribute('aria-label') : '';
 
@@ -21,6 +23,10 @@
     for (const el of nodes) {
       const key = el.getAttribute('data-i18n');
       el.textContent = isAr && ar && ar[key] !== undefined ? ar[key] : originals.get(el);
+    }
+    for (const el of altNodes) {
+      const key = el.getAttribute('data-i18n-alt');
+      el.setAttribute('alt', isAr && ar && ar[key] !== undefined ? ar[key] : originalAlts.get(el));
     }
     if (isAr && ar && ar['site.title']) document.title = ar['site.title'];
     else document.title = originalTitle;

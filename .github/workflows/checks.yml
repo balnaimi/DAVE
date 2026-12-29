@@ -36,7 +36,10 @@ jobs:
           node - <<'NODE'
           const fs = require('fs');
           const html = fs.readFileSync('docs/index.html', 'utf8');
-          const keys = [...html.matchAll(/data-i18n="([^"]+)"/g)].map((m) => m[1]);
+          const keys = [...new Set([
+            ...[...html.matchAll(/data-i18n="([^"]+)"/g)].map((m) => m[1]),
+            ...[...html.matchAll(/data-i18n-alt="([^"]+)"/g)].map((m) => m[1]),
+          ])];
           const ar = JSON.parse(fs.readFileSync('docs/i18n/ar.json', 'utf8'));
           const missing = keys.filter((k) => !(k in ar));
           if (missing.length) { console.error('Missing translations:', missing); process.exit(1); }

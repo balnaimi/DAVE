@@ -4,6 +4,20 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.0.1] — 2026-12-29
+
+### Documentation and website
+- Added a real screenshot of the DAVE window (media sidebar, detected media cards and built-in player) to the
+  top of the website and to the README, replacing the illustrative CSS mock-up.
+- Kept the real Settings screenshot in the website desktop section.
+- The website header now shows the current application version.
+- Fixed a horizontal overflow in the Arabic (right-to-left) website layout caused by the hidden skip link.
+
+### Notes
+- No functional application changes; the release updates the version string and documentation only.
+
+---
+
 ## [5.0.0] — 2026-12-29
 
 ### Breaking changes
