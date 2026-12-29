@@ -39,6 +39,15 @@ const version = next.join('.');
 pkg.version = version;
 fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
 
+// Keep the package lock's root version in sync with package.json
+const lockPath = path.join('app', 'package-lock.json');
+if (fs.existsSync(lockPath)) {
+  const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+  lock.version = version;
+  if (lock.packages && lock.packages['']) lock.packages[''].version = version;
+  fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
+}
+
 const today = new Date().toISOString().slice(0, 10);
 const heading = { major: '### Breaking changes', minor: '### Features', patch: '### Fixes' }[level];
 const entry = `## [${version}] — ${today}\n\n${heading}\n- ${note || 'update'}\n\n---\n\n`;
@@ -55,5 +64,5 @@ NODE
 
 VERSION="$(node -p "require('./app/package.json').version")"
 echo "✓ New version: $VERSION"
-echo "  Updated: app/package.json + CHANGELOG.md"
+echo "  Updated: app/package.json + app/package-lock.json + CHANGELOG.md"
 echo "  Build the package: cd app && ./build-appimage.sh"

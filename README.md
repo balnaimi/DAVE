@@ -10,14 +10,14 @@ A lightweight, desktop-only browser for capturing, playing, and saving media you
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.0.1-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.1.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
 <p align="center">
-  <img src="docs/assets/screenshot.png" width="900" alt="DAVE main window with the media links sidebar and the built-in player" />
+  <img src="docs/assets/screenshot.png" width="900" alt="DAVE main window with the media links sidebar and the embedded browser" />
   <br />
-  <sub>The DAVE window — media links on the left, the built-in player on the right.</sub>
+  <sub>The DAVE window — media links on the left, the embedded browser on the right.</sub>
 </p>
 
 ---
@@ -38,6 +38,7 @@ service.
 | | |
 |---|---|
 | **Media capture** | Detects media requests (HLS, DASH, direct files) while you browse. |
+| **Page extraction** | When a video is only delivered to the browser, extracts its formats into one **VIDEO** card with Play and Download. |
 | **Clean player** | Plays HLS and direct media with a minimal player, no site scripts, no overlays. |
 | **Downloads** | Merges audio and video, shows progress and history, and saves sequential file names. |
 | **Recorder** | Captures audio that a page plays in real time, including streams decrypted by the page. |
@@ -105,7 +106,8 @@ Pinned runtime components (latest stable at release time):
 ## Usage
 
 1. Browse to a page with media and play it for a moment.
-2. Open the **Links** panel and choose a quality, then press **Download**.
+2. Open the **Links** panel and choose a quality, then press **Download**. If the page exposes no direct
+   link, a **VIDEO** card with the extracted qualities appears automatically.
 3. To save protected/encrypted audio, play the track and use **Record**; use **Split** to store separate
    tracks, and choose **Format** (MP3 for players that require it).
 4. Switch the interface language at any time with the **EN/AR** button in the toolbar.

@@ -238,8 +238,22 @@ let showPast = false;        // previous page links hidden by default
 let playerPageKey = '';      // page the player was opened from
 let playerToken = '';
 
+// Pages are grouped by their full address so different media pages that share a
+// pathname (but differ by query) stay separate. Tracking parameters are ignored.
+const TRACKING_PARAMS = new Set([
+  'fbclid', 'gclid', 'dclid', 'yclid', 'msclkid', 'mc_cid', 'mc_eid',
+  'igshid', 'si', 'feature', '_ga', '_gl',
+]);
 function pageKey(url) {
-  try { const u = new URL(url); return `${u.origin}${u.pathname}`; } catch { return String(url || 'unknown'); }
+  try {
+    const u = new URL(url);
+    u.hash = '';
+    for (const key of [...u.searchParams.keys()]) {
+      if (/^utm_/i.test(key) || TRACKING_PARAMS.has(key.toLowerCase())) u.searchParams.delete(key);
+    }
+    u.searchParams.sort();
+    return `${u.origin}${u.pathname}${u.search}`;
+  } catch { return String(url || 'unknown'); }
 }
 
 function currentPageKey() {
@@ -497,6 +511,36 @@ function openPlayer(stream) {
   view.loadURL(url.href).catch(() => toast(t('card.playerOpenFailed'), 'err'));
 }
 
+/** Resolves the selected page-level quality to a directly playable URL */
+function pagePlaybackSource(stream, formatId) {
+  const pageFormats = stream.pageFormats || {};
+  const formats = Array.isArray(pageFormats.formats) ? pageFormats.formats : [];
+  let chosen = formatId ? formats.find((f) => String(f.id) === String(formatId)) : null;
+  if (!chosen || !chosen.url) chosen = formats.find((f) => f.url) || null;
+  if (!chosen) {
+    if (!pageFormats.direct) return null;
+    const protocol = String(pageFormats.protocol || '').toLowerCase();
+    let kind = 'file';
+    if (/\.m3u8(\?|#|$)/i.test(pageFormats.direct) || protocol.includes('m3u8')) kind = 'hls';
+    else if (/\.mpd(\?|#|$)/i.test(pageFormats.direct) || protocol.includes('dash')) kind = 'dash';
+    return { url: pageFormats.direct, kind };
+  }
+  const protocol = String(chosen.protocol || '').toLowerCase();
+  let kind = 'file';
+  if (protocol.includes('m3u8') || /\.m3u8(\?|#|$)/i.test(chosen.url)) kind = 'hls';
+  else if (protocol.includes('dash') || /\.mpd(\?|#|$)/i.test(chosen.url)) kind = 'dash';
+  return { url: chosen.url, kind };
+}
+
+function openPagePlayer(stream, formatId) {
+  const source = pagePlaybackSource(stream, formatId);
+  if (!source) {
+    toast(t('card.noPlayable'), 'err');
+    return;
+  }
+  openPlayer({ ...stream, url: source.url, kind: source.kind });
+}
+
 /* ------------------------------ Cards ------------------------------ */
 
 function makeCard(stream) {
@@ -508,9 +552,10 @@ function makeCard(stream) {
   top.className = 'card-top';
 
   const badge = document.createElement('span');
-  badge.className = `badge ${stream.kind}`;
+  badge.className = `badge ${stream.kind === 'page' ? 'video' : stream.kind}`;
   if (stream.kind === 'hls') badge.textContent = 'HLS';
   else if (stream.kind === 'dash') badge.textContent = 'DASH';
+  else if (stream.kind === 'page') i18nText(badge, 'card.video');
   else i18nText(badge, 'card.file');
 
   const host = document.createElement('span');
@@ -550,7 +595,10 @@ function makeCard(stream) {
   watchBtn.className = 'btn watch';
   watchBtn.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>';
   i18nTitle(watchBtn, 'card.watchTitle');
-  watchBtn.addEventListener('click', () => openPlayer(stream));
+  watchBtn.addEventListener('click', () => {
+    if (stream.kind === 'page') openPagePlayer(stream, quality.value);
+    else openPlayer(stream);
+  });
 
   const copyBtn = document.createElement('button');
   copyBtn.className = 'btn';
@@ -599,7 +647,11 @@ function makeCard(stream) {
     }
   });
 
-  if (stream.kind !== 'file') enqueueFormats(card, quality);
+  if (stream.kind === 'page') {
+    const pageFormats = (stream.pageFormats && stream.pageFormats.formats) || [];
+    fillFormats(quality, pageFormats);
+    if (pageFormats.length) setVariantsChip(card, pageFormats.length);
+  } else if (stream.kind !== 'file') enqueueFormats(card, quality);
   if (stream.variants) setVariantsChip(card, stream.variants);
 
   return card;

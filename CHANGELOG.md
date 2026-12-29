@@ -4,6 +4,34 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.1.0] — 2026-12-29
+
+### Features
+- Page-level video extraction as a fallback when no direct video stream is sniffed. For pages with a video
+  element, DAVE extracts the available formats from the page and adds one **VIDEO** card with quality
+  choices.
+- The page-level card supports **Play** in the clean player and **Download** in the requested quality,
+  including merged audio and video.
+- yt-dlp now runs with the bundled Electron binary as its JavaScript runtime and an embed-compatible
+  extraction client, so no separate Node or Deno installation is required.
+- Format summaries now include the direct URL and protocol of each quality; the clean player uses them for
+  page-level playback.
+
+### Fixes
+- Small interface sound files from a page are no longer listed as media links when page-level formats are
+  available.
+- Sidebar link groups now use the full page address (ignoring tracking parameters), so different media
+  pages that share a path stay in separate groups.
+- The page-level **Watch** action now opens the clean player with the selected quality instead of treating
+  the page address itself as a stream.
+- Widevine CDM initialization now goes through Electron's component API at startup, restoring DRM playback
+  in the packaged build; the bundled CDM copy remains an offline fallback.
+
+### Notes
+- No user data is migrated; existing settings, bookmarks, cookies, and history are untouched.
+
+---
+
 ## [5.0.1] — 2026-12-29
 
 ### Documentation and website

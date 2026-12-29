@@ -16,9 +16,16 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
 
 - Single window; `<webview>` using partition `persist:blob-video`.
 - Link detection via `session.webRequest`; deduped stream records; HLS master variants hidden.
+- Page-level fallback: when a guest page has a `<video>` element and no directly usable video request
+  was sniffed, yt-dlp extracts formats from the page URL and a synthetic `page` stream card is added.
+  Same-host audio files (interface sounds) are hidden when that succeeds.
 - Custom privileged scheme `bvmedia://` proxy for media (token-gated, cookie copying, three header profiles).
 - Ad blocking engine: `@ghostery/adblocker`; never blocks media URLs or verification infrastructure.
+- Widevine CDM is initialized through Electron's `components` API before the window opens; a copy of the
+  bundled CDM is installed as an offline fallback.
 - Downloads: bundled `yt-dlp` + `ffmpeg`; sequential names (`video01.mp4`), temp folders, progress events.
+  yt-dlp runs with the bundled Electron binary as its Node JS runtime (`ELECTRON_RUN_AS_NODE=1`), so no
+  separate JS runtime is needed on the system.
 - Recording: page-side `MediaRecorder` audio arrives as `bv-rec-*` downloads.
   - Converted with ffmpeg to `webm` (remux + duration), `mp3` (320k), `m4a` (AAC 256k), `wav`.
   - Optional split at source-switch boundaries via `record:split` (`-ss` after `-i`, then stream copy).
@@ -54,7 +61,7 @@ npm ci
 ./node_modules/electron/dist/electron --no-sandbox . --ui-test
 ```
 
-`--audit` covers package/runtime, Widevine, sniffing, formats, downloads, ad blocking, the player
+`--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, the player
 (HLS/direct/error), proxy security, cookies, downloads UI, recording + split, history, settings, and
 language switching (including the toolbar button).
 

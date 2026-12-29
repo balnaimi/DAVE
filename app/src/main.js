@@ -1,7 +1,7 @@
 'use strict';
 
 const {
-  app, BrowserWindow, Menu, ipcMain, session, shell, dialog, webContents, protocol, clipboard,
+  app, BrowserWindow, Menu, ipcMain, session, shell, dialog, webContents, protocol, clipboard, components,
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -75,6 +75,19 @@ const pageArchive = new Map();    // page -> discovered links (not cleared by Cl
 const downloads = new Map();    // id -> job
 const stats = { segments: 0, pages: 0 };
 
+// Page-level extraction: used when a site delivers video outside sniffable URLs
+const pageExtraction = {
+  timers: new Map(),            // guest id -> timer
+  sequence: new Map(),          // guest id -> navigation generation
+  running: new Set(),           // page URLs currently extracting
+  cache: new Map(),             // page URL -> { at, summary }
+};
+const PAGE_EXTRACT_DELAY = 2500;
+const PAGE_EXTRACT_POLL_MS = 2000;
+const PAGE_EXTRACT_MAX_POLLS = 8;
+const PAGE_EXTRACT_CACHE_MS = 2 * 60 * 1000;
+const MEDIA_PAGE_RE = /\.(?:m3u8|mpd|mp4|m4v|webm|mov|mkv|mp3|m4a|ogg|flac|opus|aac|ts|m4s)(?:$|[?#])/i;
+
 let mainWindow = null;
 let settings = { outputDir: '', quality: 'best', autoSniff: true, adblock: true, lang: 'en' };
 
@@ -131,6 +144,26 @@ function installWidevine() {
     if (process.env.BV_DEBUG === '1') console.log('WIDEVINE installed', version);
     return true;
   } catch { return false; }
+}
+
+/**
+ * Starts Electron's component updater so Widevine is available in packaged
+ * builds too. The bundled CDM copy below remains an offline fallback.
+ */
+async function prepareWidevine() {
+  if (!components || typeof components.whenReady !== 'function') return;
+  let timer = null;
+  try {
+    await Promise.race([
+      components.whenReady().finally(() => { if (timer) clearTimeout(timer); }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timeout')), 8000);
+      }),
+    ]);
+    if (process.env.BV_DEBUG === '1') console.log('WIDEVINE_READY', JSON.stringify(components.status()));
+  } catch (e) {
+    if (process.env.BV_DEBUG === '1') console.log('WIDEVINE_READY_FAIL', String((e && e.message) || e));
+  }
 }
 
 /** Migrate legacy data (Blob Video) to the new name */
@@ -280,6 +313,19 @@ function addStream(details) {
     parentId: masterId || null,
     hidden: Boolean(masterId),
   };
+
+  // Page-level extraction already represents this page's video. Same-host audio
+  // files are normally interface sounds; keep them out of the list.
+  if (!item.hidden && item.kind === 'file' && /^audio\//i.test(item.contentType || '')) {
+    for (const s of streams.values()) {
+      if (s.kind === 'page' && !s.hidden && s.pageUrl === item.pageUrl && s.host === item.host) {
+        item.hidden = true;
+        item.parentId = s.id;
+        break;
+      }
+    }
+  }
+
   streams.set(id, item);
   if (streams.size > MAX_STREAMS) {
     const oldest = [...streams.values()].sort((a, b) => a.at - b.at)[0];
@@ -589,6 +635,163 @@ function restoreStreams(pageUrl) {
   return added;
 }
 
+/* ------------------------------ Page-level extraction ------------------------------ */
+
+function isExtractablePage(url) {
+  try {
+    const u = new URL(url);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && !MEDIA_PAGE_RE.test(u.pathname);
+  } catch { return false; }
+}
+
+function findPageCard(pageUrl) {
+  for (const s of streams.values()) {
+    if (s.kind === 'page' && s.pageUrl === pageUrl) return s;
+  }
+  return null;
+}
+
+/** True when the current page already has a directly sniffable video stream */
+function hasUsableVideoStream(pageUrl) {
+  for (const s of streams.values()) {
+    if (s.hidden || s.pageUrl !== pageUrl || s.kind === 'page') continue;
+    if (s.kind === 'hls') return true;
+    if (s.kind === 'dash') continue; // the clean player and fallback still need a usable source
+    if (s.kind === 'file') {
+      if (/^video\//i.test(s.contentType || '')) return true;
+      if (/\.(mp4|m4v|webm|mov|mkv)(\?|#|$)/i.test(s.url)) return true;
+    }
+  }
+  return false;
+}
+
+async function guestHasVideoElement(guest) {
+  try {
+    return await guest.executeJavaScript("Boolean(document.querySelector('video'))");
+  } catch { return false; }
+}
+
+function addPageExtractionStream(pageUrl, pageTitle, summary) {
+  const id = crypto.createHash('sha1').update(`page:${pageUrl}`).digest('hex').slice(0, 12);
+  if (streams.has(id)) return;
+
+  const item = {
+    id,
+    url: pageUrl,
+    kind: 'page',
+    contentType: 'text/html',
+    size: 0,
+    host: safeHost(pageUrl),
+    pageUrl,
+    pageTitle: summary.title || pageTitle || '',
+    at: Date.now(),
+    variants: 0,
+    parentId: null,
+    hidden: false,
+    pageFormats: {
+      ...summary,
+      title: summary.title || pageTitle || '',
+    },
+  };
+
+  streams.set(id, item);
+  if (streams.size > MAX_STREAMS) {
+    const oldest = [...streams.values()]
+      .filter((s) => s.id !== id)
+      .sort((a, b) => a.at - b.at)[0];
+    if (oldest) streams.delete(oldest.id);
+  }
+  archiveStream(item);
+  mainWindow?.webContents.send('stream:found', item);
+
+  // Interface sounds from the page's own host are not video links. Hide them now
+  // that the authoritative page-level formats are available.
+  const hasVideo = (summary.formats || []).some((f) => f.height > 0);
+  if (!hasVideo) return;
+  const pageHost = safeHost(pageUrl);
+  const hiddenIds = [];
+  for (const s of streams.values()) {
+    if (s.id === id || s.hidden || s.pageUrl !== pageUrl) continue;
+    if (s.kind !== 'file' || s.host !== pageHost) continue;
+    if (!/^audio\//i.test(s.contentType || '')) continue;
+    s.hidden = true;
+    s.parentId = id;
+    hiddenIds.push(s.id);
+  }
+  if (hiddenIds.length) {
+    mainWindow?.webContents.send('stream:update', { id, variants: item.variants, hiddenIds });
+  }
+}
+
+async function runPageExtraction(pageUrl, pageTitle) {
+  if (!isExtractablePage(pageUrl) || findPageCard(pageUrl)) return;
+  if (pageExtraction.running.has(pageUrl)) return;
+  pageExtraction.running.add(pageUrl);
+  try {
+    const cached = pageExtraction.cache.get(pageUrl);
+    let summary = cached && Date.now() - cached.at < PAGE_EXTRACT_CACHE_MS ? cached.summary : null;
+    if (!summary) {
+      const info = await runYtDlpJson(pageUrl, '');
+      summary = summarizeFormats(info);
+      pageExtraction.cache.set(pageUrl, { at: Date.now(), summary });
+      while (pageExtraction.cache.size > 20) {
+        pageExtraction.cache.delete(pageExtraction.cache.keys().next().value);
+      }
+    }
+    if (!summary || (!(summary.formats || []).length && !summary.direct)) return;
+    if (findPageCard(pageUrl)) return;
+    addPageExtractionStream(pageUrl, pageTitle, summary);
+    if (process.env.BV_DEBUG === '1') {
+      console.log('PAGE_EXTRACT_OK', pageUrl.slice(0, 90), 'formats=', (summary.formats || []).length);
+    }
+  } catch (e) {
+    if (process.env.BV_DEBUG === '1') {
+      console.log('PAGE_EXTRACT_FAIL', pageUrl.slice(0, 90), String((e && e.message) || e).slice(0, 220));
+    }
+  } finally {
+    pageExtraction.running.delete(pageUrl);
+  }
+}
+
+/**
+ * Waits for the page's video element, then adds a page-level stream card.
+ * Runs only when no directly sniffable video is present.
+ */
+function schedulePageExtraction(guest) {
+  if (!guest || guest.isDestroyed() || !settings.autoSniff) return;
+  const key = guest.id;
+  const previous = pageExtraction.timers.get(key);
+  if (previous) clearTimeout(previous);
+  const seq = (pageExtraction.sequence.get(key) || 0) + 1;
+  pageExtraction.sequence.set(key, seq);
+  let polls = 0;
+
+  const tick = async () => {
+    if (guest.isDestroyed() || pageExtraction.sequence.get(key) !== seq) return;
+    if (!settings.autoSniff) return;
+    let url = '';
+    try { url = guest.getURL(); } catch { return; }
+    if (!isExtractablePage(url)) return;
+    if (findPageCard(url) || hasUsableVideoStream(url)) return;
+
+    const hasVideo = await guestHasVideoElement(guest);
+    if (guest.isDestroyed() || pageExtraction.sequence.get(key) !== seq) return;
+    if (!hasVideo) {
+      polls += 1;
+      if (polls <= PAGE_EXTRACT_MAX_POLLS) {
+        pageExtraction.timers.set(key, setTimeout(tick, PAGE_EXTRACT_POLL_MS));
+      }
+      return;
+    }
+    pageExtraction.timers.delete(key);
+    let title = '';
+    try { title = guest.getTitle(); } catch { /* ignore */ }
+    runPageExtraction(url, title);
+  };
+
+  pageExtraction.timers.set(key, setTimeout(tick, PAGE_EXTRACT_DELAY));
+}
+
 // Browser language is set in AppRun via LANGUAGE=ar:en (gives navigator.languages = ["ar","en"])
 function attachSniffer() {
   const ses = session.fromPartition(PARTITION);
@@ -691,6 +894,10 @@ function baseArgs() {
     '--retries', '5',
     '--fragment-retries', '10',
     '--user-agent', CHROME_UA,
+    // yt-dlp needs a JS runtime for current challenge/format extraction.
+    // The bundled Electron binary can run as Node when this env var is set.
+    '--js-runtimes', `node:${process.execPath}`,
+    '--extractor-args', 'youtube:player_client=web_embedded,web',
   ];
   if (FFMPEG_DIR) args.push('--ffmpeg-location', FFMPEG_DIR);
   return args;
@@ -735,7 +942,10 @@ async function runYtDlpJson(url, pageUrl) {
 
     const cleanup = () => { if (cookieFile) fsp.unlink(cookieFile).catch(() => {}); };
 
-    const proc = spawn(YTDLP, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawn(YTDLP, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    });
     let out = '';
     let err = '';
     const timer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* ignore */ } }, 30000);
@@ -775,6 +985,8 @@ function summarizeFormats(info) {
         fps: f.fps || 0,
         tbr: Math.round(f.tbr || 0),
         size: f.filesize || f.filesize_approx || 0,
+        protocol: f.protocol || '',
+        url: f.url || '',
       });
     }
   }
@@ -796,6 +1008,7 @@ function summarizeFormats(info) {
     hasAudio: raw.some((f) => f.acodec && f.acodec !== 'none'),
     best: best ? best.format_id : 'bv*+ba/b',
     direct: info.url && !info.entries ? info.url : '',
+    protocol: info.protocol || '',
   };
 }
 
@@ -910,7 +1123,10 @@ async function startDownload({ url, formatId, pageUrl, title, kind }) {
   if (cookieFile) args.push('--cookies', cookieFile);
   args.push('--', url);
 
-  const proc = spawn(YTDLP, args, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env } });
+  const proc = spawn(YTDLP, args, {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+  });
   const displayName = reserveVideoBase(outDir);
   const job = { id, url, title: title || '', displayName, proc, cookieFile, pathFile, startedAt: Date.now(), status: 'starting' };
   downloads.set(id, job);
@@ -1177,8 +1393,21 @@ function createWindow() {
       if (msg && String(msg).startsWith('[bv-rec]')) logPlayer(String(msg));
     });
     guest.on('dom-ready', () => {
-      if (!adblockState.enabled || !cosmeticCss) return;
-      guest.insertCSS(cosmeticCss).catch(() => {});
+      if (adblockState.enabled && cosmeticCss) guest.insertCSS(cosmeticCss).catch(() => {});
+      schedulePageExtraction(guest);
+    });
+    guest.on('did-navigate', () => {
+      schedulePageExtraction(guest);
+    });
+    guest.on('did-navigate-in-page', (_ev, _url, isMainFrame) => {
+      if (isMainFrame) schedulePageExtraction(guest);
+    });
+    guest.once('destroyed', () => {
+      const gid = guest.id;
+      const timer = pageExtraction.timers.get(gid);
+      if (timer) clearTimeout(timer);
+      pageExtraction.timers.delete(gid);
+      pageExtraction.sequence.delete(gid);
     });
     guest.setWindowOpenHandler(({ url }) => {
       const current = guest.getURL();
@@ -1922,6 +2151,9 @@ async function runAudit() {
     }
     if (formatSummary) {
       add('formats.list', formatSummary.formats.length >= 3, { count: formatSummary.formats.length, top: formatSummary.formats[0] && formatSummary.formats[0].label });
+      add('formats.urls', formatSummary.formats.some((f) => /^https?:/i.test(f.url || '')), {
+        protocol: formatSummary.formats[0] && formatSummary.formats[0].protocol,
+      });
     } else {
       add('formats.list', false, { error: formatError });
     }
@@ -2272,6 +2504,7 @@ if (!singleLock) {
   app.whenReady().then(async () => {
     try { app.setDesktopName('dave.desktop'); } catch { /* ignore */ }
     migrateOldData();
+    await prepareWidevine();
     installWidevine();
     loadSettings();
     registerIpc();

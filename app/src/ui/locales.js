@@ -116,6 +116,7 @@
     'time.days': '{n}d ago',
 
     'card.file': 'FILE',
+    'card.video': 'VIDEO',
     'card.hostFallback': 'Video link',
     'card.best': 'Best available quality',
     'card.bestTop': 'Best available quality ({top})',
@@ -132,6 +133,7 @@
     'card.downloadStarted': 'Download started — see the Downloads list',
     'card.fetchingFormats': 'Fetching formats…',
     'card.playerOpenFailed': 'Could not open the player',
+    'card.noPlayable': 'No playable link for this format — try the page player or Download',
     'card.popupBlocked': 'Blocked a popup to {host}',
     'card.popupBlockedPlain': 'Blocked a popup',
     'card.downloadFailedHint': 'Download failed — try another quality',
@@ -357,6 +359,7 @@
     'time.days': 'قبل {n} يوم',
 
     'card.file': 'ملف',
+    'card.video': 'فيديو',
     'card.hostFallback': 'رابط فيديو',
     'card.best': 'أفضل جودة متاحة',
     'card.bestTop': 'أفضل جودة متاحة ({top})',
@@ -373,6 +376,7 @@
     'card.downloadStarted': 'بدأ التنزيل — ستراه في قائمة التنزيلات',
     'card.fetchingFormats': 'جاري جلب الجودات…',
     'card.playerOpenFailed': 'تعذّر فتح المشغّل',
+    'card.noPlayable': 'لا يوجد رابط قابل للتشغيل لهذه الجودة — جرّب مشغّل الصفحة أو التنزيل',
     'card.popupBlocked': 'مُنعت نافذة منبثقة إلى {host}',
     'card.popupBlockedPlain': 'مُنعت نافذة منبثقة',
     'card.downloadFailedHint': 'فشل التنزيل — جرّب جودة أخرى',
