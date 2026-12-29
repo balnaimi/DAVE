@@ -193,6 +193,13 @@ view.addEventListener('dom-ready', () => {
   } catch { /* ignore */ }
 });
 
+function setVideoFullscreen(active) {
+  document.documentElement.classList.toggle('video-fullscreen', Boolean(active));
+}
+
+view.addEventListener('enter-html-full-screen', () => setVideoFullscreen(true));
+view.addEventListener('leave-html-full-screen', () => setVideoFullscreen(false));
+
 view.addEventListener('did-start-loading', () => {
   pageLoading.classList.remove('hidden');
   loadIndicator.classList.remove('hidden');
@@ -219,6 +226,7 @@ const isPlayerUrl = (url) => String(url || '').includes('/player.html?');
 
 view.addEventListener('did-navigate', (...a) => {
   const url = a[1] || (a[0] && a[0].url) || '';
+  setVideoFullscreen(false);
   toastWrap.querySelectorAll('.toast.actionable').forEach((node) => node.remove());
   address.value = url === 'about:blank' ? '' : (isPlayerUrl(url) ? t('address.playerLabel') : url);
   address.blur();

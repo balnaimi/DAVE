@@ -50,6 +50,9 @@ html, body {
 
 #app { display: flex; flex-direction: column; height: 100vh; position: relative; }
 .hidden { display: none !important; }
+html.video-fullscreen #topbar,
+html.video-fullscreen #bookmarks-bar,
+html.video-fullscreen #sidebar { display: none; }
 
 /* ------------------------------ Top bar ------------------------------ */
 #topbar {

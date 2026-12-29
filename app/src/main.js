@@ -1129,12 +1129,27 @@ function schedulePageExtraction(guest) {
   pageExtraction.timers.set(key, setTimeout(tick, PAGE_EXTRACT_DELAY));
 }
 
+/** Fullscreen is granted only to DAVE's own clean player page, not to arbitrary sites. */
+function isCleanPlayerPage(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'file:' && path.resolve(decodeURIComponent(u.pathname)) === path.join(UI_DIR, 'player.html');
+  } catch { return false; }
+}
+
 // Browser language is set in AppRun via LANGUAGE=ar:en (gives navigator.languages = ["ar","en"])
 function attachSniffer() {
   const ses = session.fromPartition(PARTITION);
   ses.setUserAgent(CHROME_UA);
 
-  ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+    if (permission === 'fullscreen') {
+      const requestingUrl = (details && details.requestingUrl) || (wc && wc.getURL()) || '';
+      callback(isCleanPlayerPage(requestingUrl));
+      return;
+    }
+    callback(false);
+  });
 
   ses.webRequest.onHeadersReceived({ urls: ['*://*/*'] }, (details, callback) => {
     callback({ responseHeaders: details.responseHeaders });
@@ -2750,6 +2765,57 @@ async function runAudit() {
     } catch (e) { probe = { error: String(e) }; }
     add('player.hls', probe.playing === true && probe.width > 0, probe);
     add('player.hls-seek', Number(probe.seekedTo) >= 290, { seekedTo: probe.seekedTo, duration: probe.duration });
+
+    /* ---------- 7a-2) Player: fullscreen ---------- */
+    let fullscreenProbe = {};
+    try {
+      // Like the native video button: request without awaiting the promise so a
+      // denied permission cannot stall the audit.
+      await guestWc().executeJavaScript('void document.getElementById("video").requestFullscreen(); true', true);
+      let opened = null;
+      for (let i = 0; i < 24; i += 1) {
+        await sleep(250);
+        const frame = await ui(`(() => {
+          const r = document.getElementById('view').getBoundingClientRect();
+          return {
+            cls: document.documentElement.classList.contains('video-fullscreen'),
+            topbar: getComputedStyle(document.getElementById('topbar')).display,
+            sidebar: getComputedStyle(document.getElementById('sidebar')).display,
+            view: [Math.round(r.width), Math.round(r.height)],
+            win: [innerWidth, innerHeight]
+          };
+        })()`);
+        let guestFull = false;
+        try { guestFull = await guestWc().executeJavaScript('Boolean(document.fullscreenElement)'); } catch { /* ignore */ }
+        opened = { ...frame, guestFull, windowFull: mainWindow.isFullScreen() };
+        if (guestFull && opened.windowFull && opened.cls && opened.topbar === 'none'
+          && opened.sidebar === 'none'
+          && Math.abs(opened.view[0] - opened.win[0]) <= 2
+          && Math.abs(opened.view[1] - opened.win[1]) <= 2) break;
+      }
+      await guestWc().executeJavaScript('if (document.fullscreenElement) document.exitFullscreen(); true', true).catch(() => {});
+      let closed = false;
+      for (let i = 0; i < 24; i += 1) {
+        await sleep(250);
+        let guestFull = true;
+        try { guestFull = await guestWc().executeJavaScript('Boolean(document.fullscreenElement)'); } catch { /* ignore */ }
+        const cls = await ui("document.documentElement.classList.contains('video-fullscreen')");
+        if (!mainWindow.isFullScreen() && cls === false && guestFull === false) { closed = true; break; }
+      }
+      fullscreenProbe = { ...(opened || {}), closed };
+      add('player.fullscreen', Boolean(opened && opened.windowFull && opened.guestFull && opened.cls
+        && opened.topbar === 'none' && opened.sidebar === 'none'
+        && Math.abs(opened.view[0] - opened.win[0]) <= 2
+        && Math.abs(opened.view[1] - opened.win[1]) <= 2 && closed), fullscreenProbe);
+    } catch (e) {
+      fullscreenProbe = { error: String((e && e.message) || e) };
+      add('player.fullscreen', false, fullscreenProbe);
+    } finally {
+      try { if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false); } catch { /* ignore */ }
+      try {
+        await guestWc().executeJavaScript('if (document.fullscreenElement) document.exitFullscreen(); true', true);
+      } catch { /* ignore */ }
+    }
 
     /* ---------- 7b) Player: direct file ---------- */
     const playerFile = 'file://' + path.join(UI_DIR, 'player.html')

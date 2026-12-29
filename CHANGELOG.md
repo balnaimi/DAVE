@@ -4,6 +4,17 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.4.2] — 2026-12-29
+
+### Fixes
+- Fullscreen now works in the clean player. The browsing session was refusing the video's fullscreen
+  request with all other browser permissions, so the native fullscreen button and the F shortcut
+  appeared to do nothing. Fullscreen is now allowed for DAVE's own clean player page. While a video is
+  fullscreen, the top bar, bookmarks bar, and sidebar are hidden so the video fills the window; they
+  return when fullscreen ends.
+
+---
+
 ## [5.4.1] — 2026-12-29
 
 ### Fixes
