@@ -10,7 +10,7 @@ A lightweight, desktop-only browser for capturing, playing, and saving media you
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.2.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.3.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -25,8 +25,9 @@ A lightweight, desktop-only browser for capturing, playing, and saving media you
 ## What is DAVE?
 
 DAVE is a personal browser for Linux. It looks for media links while you browse, lets you play them in a
-clean built-in player, and saves the media you are allowed to keep. It also includes a recorder for
-audio that a page plays through an in-browser media pipeline, an ad blocker, bookmarks, and download
+clean built-in player without site scripts or overlays, and saves the media you are allowed to keep.
+While a video is present it also blocks page pop-ups and off-site page redirects. It includes a recorder
+for audio that a page plays through an in-browser media pipeline, an ad blocker, bookmarks, and download
 history. Everything runs locally on your computer: there is no account, no telemetry, and no cloud
 service.
 
@@ -41,11 +42,12 @@ service.
 | **Page extraction** | When a video is only delivered to the browser, extracts its formats into one **VIDEO** card with Play and Download. |
 | **Embedded players** | Media inside embedded frames is labelled with the player/server host; repeated HLS entries are collapsed. |
 | **Clean player** | Plays HLS and direct media with a minimal player, no site scripts, no overlays. |
+| **Clean viewing** | The watch action is primary, a ready notice opens the best video in one click, and Settings can open detected videos automatically with per-site exceptions. |
 | **Downloads** | Merges audio and video, shows progress and history, and saves sequential file names. |
 | **Recorder** | Captures audio that a page plays in real time, including streams decrypted by the page. |
 | **Formats** | Save recordings as WebM/Opus, MP3 (320 kbps), M4A (AAC 256 kbps), or WAV. |
 | **Track splitting** | Optional approximate split when a playlist moves to the next item. |
-| **Ad blocking** | Bundled filter lists; media requests and verification challenges are never blocked. |
+| **Ad blocking** | Bundled filter lists plus a playback guard for pop-ups and off-site redirects. Media and verification challenges are never blocked. |
 | **Privacy** | Everything is local: settings, bookmarks, cookies, and history stay in your profile. |
 | **Two languages** | English is the default. Switch to Arabic with one toolbar button. |
 | **Desktop only** | Linux x86_64 (Electron). No mobile app, no web app, fixed desktop layout. |
@@ -100,6 +102,7 @@ Pinned runtime components (latest stable at release time):
 | Chromium / Node (bundled) | 156 / 24 |
 | hls.js | 1.7.5 |
 | @ghostery/adblocker | 2.20.3 |
+| tldts-experimental | 7.4.19 |
 | yt-dlp | 2026.12.12 |
 | ffmpeg | 9.1 static (GPL build) |
 | Widevine CDM | 4.10.3112.0 |
@@ -107,11 +110,26 @@ Pinned runtime components (latest stable at release time):
 ## Usage
 
 1. Browse to a page with media and play it for a moment.
-2. Open the **Links** panel and choose a quality, then press **Download**. If the page exposes no direct
-   link, a **VIDEO** card with the extracted qualities appears automatically.
-3. To save protected/encrypted audio, play the track and use **Record**; use **Split** to store separate
+2. Use **Watch clean** on the video card (or in the ready notice) to watch in the clean player. Nothing
+   is downloaded.
+3. To save a copy, open the **Links** panel, choose a quality, and press **Download**. If the page exposes
+   no direct link, a **VIDEO** card with the extracted qualities appears automatically.
+4. To save protected/encrypted audio, play the track and use **Record**; use **Split** to store separate
    tracks, and choose **Format** (MP3 for players that require it).
-4. Switch the interface language at any time with the **EN/AR** button in the toolbar.
+5. Switch the interface language at any time with the **EN/AR** button in the toolbar.
+
+### Clean viewing
+
+- **Watch clean** opens the current video in the built-in player, away from the site's scripts and overlays.
+  The ready notice appears automatically when a video is detected.
+- Settings → **Open videos in the clean player automatically** makes detected videos switch to the clean
+  player. Add sites to **Sites that never auto-open** to keep normal browsing there.
+- While a video is present, page pop-ups are blocked instead of replacing the page, and page-initiated
+  navigation or redirects to other sites are stopped. DAVE's own toolbar navigation always works. Use the
+  **Open** action on a notification if a blocked link is legitimate.
+- The toolbar protection counter combines banner/tracker blocks with blocked pop-ups and redirects. The
+  **Clear blocked sites** button in Settings clears hosts remembered from repeated pop-up attempts or
+  playback redirects.
 
 ### Keyboard shortcuts
 

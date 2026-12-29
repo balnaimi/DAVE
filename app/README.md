@@ -21,6 +21,15 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
 - HLS playlist URLs are compared after dropping ephemeral auth query parameters, scoped per page, so
   token-refreshed playlists and their child variants collapse into one card. Playlist inspection tries
   referer/origin/bare profiles with browsing cookies.
+- Clean viewing: each video card's watch action is the primary action, and a ready notification opens the
+  best stream on the current page. Auto-clean (`settings.autoCleanPlayer`, off by default) opens detected
+  videos in the clean player after a short settle delay; `settings.autoCleanExcluded` keeps per-site
+  exceptions. Stream re-detection and page reloads also trigger the auto-clean decision.
+- Playback protection: page pop-ups are denied and remembered (optional Open action), and page-initiated
+  main-frame navigations and redirects to other sites are blocked while a video stream is armed
+  (`mediaGuard`). DAVE's own toolbar navigation uses an explicit allow token; media, same-site transitions
+  and human-verification URLs pass. Hosts learned from blocked pop-ups/redirects are stored in
+  `settings.blockedHosts`; the toolbar protection counter combines ads, pop-ups and redirects.
 - Page-level fallback: when a guest page has a `<video>` element and no directly usable video request
   was sniffed, yt-dlp extracts formats from the page URL and a synthetic `page` stream card is added.
   Same-host audio files (interface sounds) are hidden when that succeeds.
@@ -66,9 +75,10 @@ npm ci
 ./node_modules/electron/dist/electron --no-sandbox . --ui-test
 ```
 
-`--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, the player
-(HLS/direct/error), proxy security, cookies, downloads UI, recording + split, history, settings, and
-language switching (including the toolbar button).
+`--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, pop-up
+blocking, playback guard rules, the clean-watch label/controls, the player (HLS/direct/error), proxy security,
+cookies, downloads UI, recording + split, history, settings persistence, and language switching
+(including the toolbar button).
 
 ## Versioning
 
@@ -78,6 +88,6 @@ in the top bar and in Settings.
 ## Third-party licensing
 
 - IBM Plex Sans Arabic: SIL OFL 1.1 (see `src/ui/fonts/OFL.txt`).
-- hls.js: Apache-2.0. @ghostery/adblocker: MPL-2.0. EasyList/EasyPrivacy: their respective terms.
+- hls.js: Apache-2.0. @ghostery/adblocker: MPL-2.0. tldts-experimental: MIT. EasyList/EasyPrivacy: their respective terms.
 - yt-dlp: Unlicense. ffmpeg: GPL build. Widevine CDM: proprietary Google terms.
 - Application code: GPL-3.0-or-later. Full notices: ../THIRD_PARTY_NOTICES.md.

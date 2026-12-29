@@ -4,6 +4,30 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.3.0] — 2026-12-29
+
+### Features
+- Clean viewing is now the primary action: the watch button on each card is labelled and primary, while
+  Download becomes secondary. A ready notification opens the best video on the current page in one click.
+- Added an automatic clean-viewing option in Settings. Detected videos open in the clean player
+  automatically, with a per-site exclusion list for sites that should keep their normal player.
+- New playback guard: while a video is present, page-initiated navigation and server redirects to other
+  sites are blocked. DAVE's own navigation (address bar, back/forward, reload, clean player) remains allowed.
+- Pop-ups are always blocked instead of replacing the current page, including windows a page opens for its
+  own host. A notification offers an explicit Open action for legitimate cases.
+- Ad and tracker blocking now shares one protection counter with blocked pop-ups and redirects.
+- Sites that repeatedly try to open pop-ups, or redirect during playback, can be remembered and blocked later.
+  The list can be cleared from Settings.
+- Playback-guard and remembered-host checks now use public-suffix-aware site matching, so unrelated sites
+  on shared regional suffixes are not treated as the same site.
+
+### Notes
+- Automatic clean viewing is off by default. Enable it in Settings and add exclusions as needed.
+- Media requests, playback verification and human-verification challenges are still allowed.
+- Ads embedded inside a video stream itself are not removed by the player.
+
+---
+
 ## [5.2.0] — 2026-12-29
 
 ### Features

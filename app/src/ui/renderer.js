@@ -85,6 +85,14 @@ function registrable(hostname) {
   return parts.slice(-2).join('.');
 }
 
+function hostForUrl(url) {
+  try { return new URL(url).hostname.replace(/^www\./i, '').toLowerCase(); } catch { return ''; }
+}
+
+function siteKeyForUrl(url) {
+  try { return api.siteKey(url) || hostForUrl(url); } catch { return hostForUrl(url); }
+}
+
 function sameSite(a, b) {
   try {
     return registrable(new URL(a).hostname) === registrable(new URL(b).hostname);
@@ -100,17 +108,37 @@ const formatBytes = (n) => {
   return `${v.toFixed(v >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
 };
 
-function toast(message, type = '') {
+function toast(message, type = '', options = {}) {
   const el = document.createElement('div');
-  el.className = `toast ${type}`;
-  el.textContent = message;
-  toastWrap.appendChild(el);
-  setTimeout(() => {
+  const actionable = Boolean(options.actionLabel && typeof options.onAction === 'function');
+  el.className = `toast ${type}${actionable ? ' actionable' : ''}`;
+  const text = document.createElement('span');
+  text.textContent = message;
+  el.appendChild(text);
+  const remove = () => {
+    if (!el.isConnected) return;
     el.style.transition = 'opacity .25s, transform .25s';
     el.style.opacity = '0';
     el.style.transform = 'translateY(6px)';
     setTimeout(() => el.remove(), 260);
-  }, 3200);
+  };
+  if (actionable) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action';
+    btn.textContent = options.actionLabel;
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      remove();
+      options.onAction();
+    });
+    el.appendChild(btn);
+  }
+  toastWrap.appendChild(el);
+  const duration = Number(options.duration) > 0 ? Number(options.duration) : 3200;
+  setTimeout(remove, duration);
+  return el;
 }
 
 /* ------------------------------- Navigation ------------------------------- */
@@ -128,6 +156,7 @@ function navigate(input) {
   if (String(input || '').trim().startsWith('🎬')) return;
   const url = normalize(input);
   if (!url) return;
+  api.allowNavigation();
   view.loadURL(url).catch(() => toast(t('page.openAddressFailed'), 'err'));
 }
 
@@ -137,10 +166,11 @@ addressForm.addEventListener('submit', (e) => {
   address.blur();
 });
 
-btnBack.addEventListener('click', () => view.canGoBack() && view.goBack());
-btnForward.addEventListener('click', () => view.canGoForward() && view.goForward());
-btnReload.addEventListener('click', () => view.reload());
+btnBack.addEventListener('click', () => { if (view.canGoBack()) { api.allowNavigation(); view.goBack(); } });
+btnForward.addEventListener('click', () => { if (view.canGoForward()) { api.allowNavigation(); view.goForward(); } });
+btnReload.addEventListener('click', () => { api.allowNavigation(); view.reload(); });
 btnHardReload.addEventListener('click', () => {
+  api.allowNavigation();
   view.reloadIgnoringCache();
   toast(t('nav.hardReloadToast'));
 });
@@ -188,6 +218,7 @@ const isPlayerUrl = (url) => String(url || '').includes('/player.html?');
 
 view.addEventListener('did-navigate', (...a) => {
   const url = a[1] || (a[0] && a[0].url) || '';
+  toastWrap.querySelectorAll('.toast.actionable').forEach((node) => node.remove());
   address.value = url === 'about:blank' ? '' : (isPlayerUrl(url) ? t('address.playerLabel') : url);
   address.blur();
   syncNav();
@@ -230,7 +261,9 @@ view.addEventListener('did-fail-load', (...a) => {
 
 const streams = new Map();       // id -> stream (including hidden variants)
 const groups = new Map();        // pageKey -> group
-let hasAutoOpened = false;
+const notifiedPages = new Set(); // pages that already showed the ready toast
+const autoOpenedPages = new Set(); // pages already opened automatically in this session
+const autoCleanTimers = new Map(); // pageKey -> pending auto-open timer
 const formatQueue = [];
 let activeFormatJobs = 0;
 const MAX_GROUPS = 8;
@@ -411,6 +444,7 @@ function removeGroup(key, g, notify = true) {
   for (const id of ids) streams.delete(id);
   g.el.remove();
   groups.delete(key);
+  forgetPageState(key);
   if (notify && ids.length) api.removeStreams(ids).catch(() => {});
   updateCounters();
 }
@@ -431,8 +465,10 @@ function removeCardFor(id) {
   g.ids.delete(id);
   refreshGroupHead(g);
   if (g.ids.size === 0) {
+    const key = section.dataset.key;
     section.remove();
-    groups.delete(section.dataset.key);
+    groups.delete(key);
+    forgetPageState(key);
   }
   updateCounters();
 }
@@ -477,7 +513,10 @@ function updateCounters() {
 }
 
 function clearAllStreams() {
-  hasAutoOpened = false;
+  notifiedPages.clear();
+  autoOpenedPages.clear();
+  clearAutoCleanTimers();
+  toastWrap.querySelectorAll('.toast.ok.actionable').forEach((node) => node.remove());
   showPast = false;
   streams.clear();
   groups.clear();
@@ -508,6 +547,7 @@ function openPlayer(stream) {
   url.searchParams.set('ref', stream.frameUrl || stream.pageUrl || view.getURL() || '');
   url.searchParams.set('title', (() => { try { return view.getTitle() || ''; } catch { return ''; } })());
   url.searchParams.set('t', playerToken);
+  api.allowNavigation();
   view.loadURL(url.href).catch(() => toast(t('card.playerOpenFailed'), 'err'));
 }
 
@@ -539,6 +579,127 @@ function openPagePlayer(stream, formatId) {
     return;
   }
   openPlayer({ ...stream, url: source.url, kind: source.kind });
+}
+
+/* ------------------------------ Clean watching ------------------------------ */
+
+function isWatchableStream(stream) {
+  if (!stream || stream.hidden) return false;
+  if (stream.kind === 'hls' || stream.kind === 'dash' || stream.kind === 'page') return true;
+  if (stream.kind !== 'file') return false;
+  if (/^video\//i.test(stream.contentType || '')) return true;
+  return /\.(mp4|m4v|webm|mov|mkv)(\?|#|$)/i.test(stream.url || '');
+}
+
+function bestCleanStreamForCurrentPage() {
+  const group = groups.get(currentPageKey());
+  if (!group) return null;
+  const candidates = [];
+  for (const id of group.ids) {
+    const stream = streams.get(id);
+    if (isWatchableStream(stream)) candidates.push(stream);
+  }
+  const rank = (stream) => {
+    if (stream.kind === 'hls') return stream.variants ? 0 : 1;
+    if (stream.kind === 'dash') return 2;
+    if (stream.kind === 'page') return 3;
+    return 4;
+  };
+  candidates.sort((a, b) => rank(a) - rank(b) || (b.at || 0) - (a.at || 0));
+  return candidates[0] || null;
+}
+
+function openBestCleanStream() {
+  try {
+    if (isPlayerUrl(view.getURL())) return false;
+  } catch { /* ignore */ }
+  const best = bestCleanStreamForCurrentPage();
+  if (!best) return false;
+  if (best.kind === 'page') openPagePlayer(best);
+  else openPlayer(best);
+  return true;
+}
+
+function currentSiteKey() {
+  try {
+    const raw = view.getURL();
+    const target = isPlayerUrl(raw) && playerPageKey ? playerPageKey : raw;
+    if (!/^https?:/i.test(target)) return '';
+    return siteKeyForUrl(target);
+  } catch { return ''; }
+}
+
+function clearAutoCleanTimers() {
+  for (const timer of autoCleanTimers.values()) clearTimeout(timer);
+  autoCleanTimers.clear();
+}
+
+/** Drops per-page auto-clean state when that page's cards are removed */
+function forgetPageState(key) {
+  if (!key) return;
+  notifiedPages.delete(key);
+  autoOpenedPages.delete(key);
+  const timer = autoCleanTimers.get(key);
+  if (timer) clearTimeout(timer);
+  autoCleanTimers.delete(key);
+}
+
+/**
+ * Schedules the automatic switch to the clean player for the current page.
+ * The short delay lets HLS variant cards settle and avoids opening a stream
+ * that the player immediately hides again.
+ */
+function scheduleAutoClean(key) {
+  if (!currentSettings || currentSettings.autoCleanPlayer !== true) return false;
+  if (!key || autoOpenedPages.has(key)) return false;
+  try {
+    if (isPlayerUrl(view.getURL())) return false;
+  } catch { /* ignore */ }
+  const group = groups.get(key);
+  if (!group) return false;
+  const site = siteKeyForUrl(group.pageUrl || '');
+  if (!site) return false;
+  const excluded = Array.isArray(currentSettings.autoCleanExcluded) ? currentSettings.autoCleanExcluded : [];
+  if (excluded.includes(site)) return false;
+  if (!bestCleanStreamForCurrentPage()) return false;
+
+  // Keep an existing countdown; later variant or duplicate requests must not
+  // postpone automatic opening indefinitely.
+  if (autoCleanTimers.has(key)) return true;
+  const timer = setTimeout(() => {
+    autoCleanTimers.delete(key);
+    if (!currentSettings || currentSettings.autoCleanPlayer !== true) return;
+    if (currentPageKey() !== key) return;
+    try { if (isPlayerUrl(view.getURL())) return; } catch { return; }
+    if (autoOpenedPages.has(key)) return;
+    const excludedNow = Array.isArray(currentSettings.autoCleanExcluded) ? currentSettings.autoCleanExcluded : [];
+    if (excludedNow.includes(site)) return;
+    const best = bestCleanStreamForCurrentPage();
+    if (!best) return;
+    autoOpenedPages.add(key);
+    if (best.kind === 'page') openPagePlayer(best);
+    else openPlayer(best);
+  }, 1500);
+  autoCleanTimers.set(key, timer);
+  return true;
+}
+
+/** Shows the ready-to-watch call to action, or schedules automatic clean opening */
+function notifyCleanReady(stream) {
+  if (!isWatchableStream(stream)) return;
+  try { if (isPlayerUrl(view.getURL())) return; } catch { /* ignore */ }
+  const key = pageKey(stream.pageUrl || '');
+  const group = groups.get(key);
+  if (!group || group.el.dataset.key !== currentPageKey()) return;
+  const autoScheduled = scheduleAutoClean(key);
+  if (!autoScheduled && !notifiedPages.has(key)) {
+    notifiedPages.add(key);
+    toast(t('card.found'), 'ok', {
+      actionLabel: t('card.watchClean'),
+      onAction: () => { if (currentPageKey() === key) openBestCleanStream(); },
+      duration: 8000,
+    });
+  }
 }
 
 /* ------------------------------ Cards ------------------------------ */
@@ -594,12 +755,15 @@ function makeCard(stream) {
   quality.appendChild(bestOpt);
 
   const dlBtn = document.createElement('button');
-  dlBtn.className = 'btn primary';
+  dlBtn.className = 'btn';
   i18nText(dlBtn, 'card.download');
 
   const watchBtn = document.createElement('button');
-  watchBtn.className = 'btn watch';
+  watchBtn.className = 'btn primary watch';
   watchBtn.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>';
+  const watchLabel = document.createElement('span');
+  i18nText(watchLabel, 'card.watchClean');
+  watchBtn.appendChild(watchLabel);
   i18nTitle(watchBtn, 'card.watchTitle');
   watchBtn.addEventListener('click', () => {
     if (stream.kind === 'page') openPagePlayer(stream, quality.value);
@@ -611,7 +775,7 @@ function makeCard(stream) {
   i18nText(copyBtn, 'card.copy');
   i18nTitle(copyBtn, 'card.copyTitle');
 
-  actions.append(quality, dlBtn, watchBtn, copyBtn);
+  actions.append(quality, watchBtn, dlBtn, copyBtn);
   card.append(top, url, actions);
 
   dlBtn.addEventListener('click', async () => {
@@ -766,11 +930,7 @@ function addStream(stream) {
   void btnStreams.offsetWidth;
   btnStreams.classList.add('pulse');
 
-  const isCurrentPage = g.el.dataset.key === currentPageKey();
-  if (isCurrentPage && !hasAutoOpened) {
-    hasAutoOpened = true;
-    toast(t('card.found'), 'ok');
-  }
+  notifyCleanReady(stream);
 }
 
 api.onStreamFound(addStream);
@@ -778,6 +938,7 @@ api.onStreamFound(addStream);
 api.onStreamSeen((id) => {
   const card = streamList.querySelector(`.card[data-id="${id}"]`);
   if (card) card.closest('.group').prepend(card);
+  notifyCleanReady(streams.get(id));
 });
 
 api.onStreamUpdate(({ id, variants, hiddenIds }) => {
@@ -810,10 +971,18 @@ api.onQuickDownload(async ({ url, pageUrl, referer }) => {
   }
 });
 
-api.onPopupBlocked(({ url }) => {
-  let host = '';
-  try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { /* ignore */ }
-  toast(t(host ? 'card.popupBlocked' : 'card.popupBlockedPlain', { host }), 'err');
+api.onProtectionBlocked(({ kind, url, host, total }) => {
+  if (!url) return;
+  const key = kind === 'popup'
+    ? (host ? 'protection.popupBlocked' : 'protection.popupBlockedPlain')
+    : kind === 'redirect'
+      ? (host ? 'protection.redirectBlocked' : 'protection.redirectBlockedPlain')
+      : (host ? 'protection.navigationBlocked' : 'protection.navigationBlockedPlain');
+  toast(t(key, { host: host || '', total: Number(total) || 0 }), 'shield', {
+    actionLabel: t('common.open'),
+    onAction: () => navigate(url),
+    duration: 7000,
+  });
 });
 
 api.onSnifferStats(({ segments }) => {
@@ -824,13 +993,24 @@ api.onSnifferStats(({ segments }) => {
 
 function renderAdblock(state) {
   if (!state) return;
-  const enabled = Boolean(state.enabled) && state.available !== false;
+  const available = state.available !== false;
+  const enabled = Boolean(state.enabled) && available;
+  const ads = Number(state.blocked) || 0;
+  const popups = Number(state.popups) || 0;
+  const redirects = Number(state.redirects) || 0;
+  const total = ads + popups + redirects;
   btnAdblock.classList.toggle('active', enabled);
   btnAdblock.classList.toggle('off', !enabled);
-  adblockCount.textContent = enabled ? String(state.blocked || 0) : '—';
-  if (state.available === false) i18nTitle(btnAdblock, 'adblock.unavailable');
-  else if (enabled) i18nTitle(btnAdblock, 'adblock.active', { count: state.blocked || 0 });
-  else i18nTitle(btnAdblock, 'adblock.off');
+  adblockCount.textContent = String(total);
+  const label = (key) => {
+    const vars = { count: total, ads, popups, redirects, total };
+    i18nTitle(btnAdblock, key, vars);
+    btnAdblock.setAttribute('data-i18n-aria', key);
+    btnAdblock.setAttribute('aria-label', t(key, vars));
+  };
+  if (!available) label('adblock.unavailable');
+  else if (enabled) label('adblock.active');
+  else label('adblock.off');
   const toggle = $('adblock-toggle');
   if (toggle) toggle.checked = Boolean(state.enabled);
 }
@@ -1482,6 +1662,71 @@ async function clearCache(withCookies) {
 /* ------------------------------- Settings ------------------------------- */
 
 let currentSettings = null;
+let autoCleanAfterSettings = false;
+
+function renderAutoCleanUI() {
+  if (!currentSettings) return;
+  const auto = currentSettings.autoCleanPlayer === true;
+  const box = $('auto-clean-exceptions');
+  if (box) box.classList.toggle('hidden', !auto);
+  if (!auto) return;
+
+  const excluded = Array.isArray(currentSettings.autoCleanExcluded) ? currentSettings.autoCleanExcluded : [];
+  const list = $('auto-excluded-list');
+  if (list) {
+    list.innerHTML = '';
+    for (const host of excluded) {
+      const chip = document.createElement('span');
+      chip.className = 'excluded-chip';
+      const name = document.createElement('span');
+      name.textContent = host;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'excluded-remove';
+      remove.textContent = '×';
+      remove.setAttribute('data-i18n-title', 'settings.autoCleanRemove');
+      remove.setAttribute('data-i18n-aria', 'settings.autoCleanRemove');
+      remove.title = t('settings.autoCleanRemove');
+      remove.setAttribute('aria-label', t('settings.autoCleanRemove'));
+      remove.addEventListener('click', () => { changeAutoExcluded(host, false); });
+      chip.append(name, remove);
+      list.appendChild(chip);
+    }
+  }
+  const empty = $('auto-excluded-empty');
+  if (empty) empty.classList.toggle('hidden', excluded.length > 0);
+
+  const btn = $('btn-exclude-site');
+  if (btn) {
+    const site = currentSiteKey();
+    const already = Boolean(site) && excluded.includes(site);
+    const key = !site ? 'settings.autoCleanNoSite' : already ? 'settings.autoCleanAlready' : 'settings.autoCleanAdd';
+    btn.disabled = !site || already;
+    i18nTitle(btn, key);
+    btn.setAttribute('data-i18n-aria', key);
+    btn.setAttribute('aria-label', t(key));
+  }
+}
+
+function renderBlockedSitesUI() {
+  if (!currentSettings) return;
+  const blocked = Array.isArray(currentSettings.blockedHosts) ? currentSettings.blockedHosts : [];
+  const btn = $('btn-clear-blocked');
+  if (btn) btn.disabled = blocked.length === 0;
+  const hint = $('blocked-hint');
+  if (hint) i18nText(hint, 'settings.blockedHint', { count: blocked.length });
+}
+
+async function changeAutoExcluded(host, add) {
+  if (!currentSettings) return;
+  const next = new Set(Array.isArray(currentSettings.autoCleanExcluded) ? currentSettings.autoCleanExcluded : []);
+  if (add) next.add(host); else next.delete(host);
+  const list = [...next];
+  currentSettings.autoCleanExcluded = list;
+  await api.setSettings({ autoCleanExcluded: list });
+  renderAutoCleanUI();
+  if (add) toast(t('settings.autoCleanAdded', { host }), 'ok');
+}
 
 async function refreshSettings() {
   currentSettings = await api.getSettings();
@@ -1489,6 +1734,9 @@ async function refreshSettings() {
   $('auto-sniff').checked = Boolean(currentSettings.autoSniff);
   $('adblock-toggle').checked = currentSettings.adblock !== false;
   $('split-rec').checked = currentSettings.splitRecordings === true;
+  $('auto-clean').checked = currentSettings.autoCleanPlayer === true;
+  renderAutoCleanUI();
+  renderBlockedSitesUI();
   renderFormat(currentSettings.recordFormat || 'webm');
   const langSel = $('language-select');
   if (langSel) langSel.value = currentSettings.lang === 'ar' ? 'ar' : 'en';
@@ -1499,12 +1747,20 @@ async function refreshSettings() {
     : currentSettings.ffmpeg;
 }
 
+function closeSettings() {
+  settingsModal.classList.add('hidden');
+  if (!autoCleanAfterSettings) return;
+  autoCleanAfterSettings = false;
+  scheduleAutoClean(currentPageKey());
+}
+
 btnSettings.addEventListener('click', async () => {
   await refreshSettings();
+  autoCleanAfterSettings = false;
   settingsModal.classList.remove('hidden');
 });
-$('settings-close').addEventListener('click', () => settingsModal.classList.add('hidden'));
-$('settings-done').addEventListener('click', () => settingsModal.classList.add('hidden'));
+$('settings-close').addEventListener('click', closeSettings);
+$('settings-done').addEventListener('click', closeSettings);
 
 $('btn-clear-cache').addEventListener('click', async () => {
   await clearCache(false);
@@ -1536,6 +1792,34 @@ $('split-rec').addEventListener('change', async (e) => {
   await api.setSettings({ splitRecordings: e.target.checked });
   splitEnabled = e.target.checked;
   renderSplitToggle();
+});
+
+$('auto-clean').addEventListener('change', async (e) => {
+  if (!currentSettings) return;
+  currentSettings.autoCleanPlayer = e.target.checked;
+  await api.setSettings({ autoCleanPlayer: e.target.checked });
+  renderAutoCleanUI();
+  if (e.target.checked) autoCleanAfterSettings = true;
+  else {
+    autoCleanAfterSettings = false;
+    clearAutoCleanTimers();
+  }
+});
+
+$('btn-exclude-site').addEventListener('click', () => {
+  if (!currentSettings) return;
+  const site = currentSiteKey();
+  if (!site) return;
+  const excluded = Array.isArray(currentSettings.autoCleanExcluded) ? currentSettings.autoCleanExcluded : [];
+  if (excluded.includes(site)) return;
+  changeAutoExcluded(site, true);
+});
+
+$('btn-clear-blocked').addEventListener('click', async () => {
+  await api.setSettings({ blockedHosts: [] });
+  if (currentSettings) currentSettings.blockedHosts = [];
+  renderBlockedSitesUI();
+  toast(t('settings.blockedCleared'), 'ok');
 });
 
 if (btnLanguage) {
@@ -1616,10 +1900,11 @@ api.onGuestCrashed(() => {
 document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'l') { e.preventDefault(); address.focus(); address.select(); }
-  if (mod && e.key.toLowerCase() === 'r') { e.preventDefault(); view.reload(); }
+  if (mod && e.key.toLowerCase() === 'r') { e.preventDefault(); api.allowNavigation(); view.reload(); }
   if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); toggleBookmark(); }
   if (mod && e.shiftKey && e.key.toLowerCase() === 'r') {
     e.preventDefault();
+    api.allowNavigation();
     view.reloadIgnoringCache();
     toast(t('nav.hardReloadToast'));
   }
@@ -1629,7 +1914,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape') {
     closeDrawer();
-    settingsModal.classList.add('hidden');
+    closeSettings();
     historyModal.classList.add('hidden');
   }
 });
@@ -1639,6 +1924,7 @@ document.addEventListener('keydown', (e) => {
 (async function init() {
   try {
     const settings = await api.getSettings();
+    currentSettings = settings;
     appVersion = settings.version || '';
     if (settings.lang === 'ar') applyUiLanguage('ar'); else applyUiLanguage('en');
     const versionEl = $('brand-version');

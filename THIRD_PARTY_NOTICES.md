@@ -9,6 +9,7 @@ following third-party components. They are not covered by DAVE's license; their 
 | Widevine CDM 4.10.3112.0 | DRM playback | Proprietary Google terms; not redistributable without permission |
 | hls.js 1.7.5 | HLS playback in the clean player | Apache-2.0 |
 | @ghostery/adblocker 2.20.3 | Ad/tracker filtering | MPL-2.0 |
+| tldts-experimental 7.4.19 | Public-suffix aware host matching | MIT |
 | EasyList / EasyPrivacy filter lists | Ad-block rules | See upstream project terms (easylist.to) |
 | yt-dlp 2026.12.12 | Media downloading | Unlicense |
 | ffmpeg 9.1 static (BtbN GPL build) | Media conversion / remuxing | GPL (build-dependent); see upstream |

@@ -1,6 +1,7 @@
 'use strict';
 
 const { contextBridge, ipcRenderer } = require('electron');
+const { getDomain } = require('tldts-experimental');
 
 const on = (channel, cb) => {
   const handler = (_event, payload) => cb(payload);
@@ -18,6 +19,15 @@ contextBridge.exposeInMainWorld('blobVideo', {
 
   // Clean player
   playerToken: () => ipcRenderer.invoke('player:token'),
+  allowNavigation: () => ipcRenderer.send('nav:allow'),
+  siteKey: (url) => {
+    try {
+      const u = new URL(String(url || ''));
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+      const host = u.hostname.toLowerCase();
+      return (getDomain(host) || host).replace(/^www\./, '');
+    } catch { return ''; }
+  },
 
   // Maintenance
   clearCache: (opts) => ipcRenderer.invoke('cache:clear', opts || {}),
@@ -52,7 +62,7 @@ contextBridge.exposeInMainWorld('blobVideo', {
   onStreamFound: (cb) => on('stream:found', cb),
   onStreamSeen: (cb) => on('stream:seen', cb),
   onStreamUpdate: (cb) => on('stream:update', cb),
-  onPopupBlocked: (cb) => on('popup:blocked', cb),
+  onProtectionBlocked: (cb) => on('protection:blocked', cb),
   onQuickDownload: (cb) => on('download:quick', cb),
   onRecordDone: (cb) => on('record:done', cb),
   splitRecording: (file, boundaries) => ipcRenderer.invoke('record:split', { path: file, boundaries }),

@@ -8,6 +8,8 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+let publicSuffix = null;
+try { publicSuffix = require('tldts-experimental'); } catch { /* fallback below */ }
 
 /* ============================== Paths ============================== */
 
@@ -104,7 +106,21 @@ const HLS_TOKEN_PARAMS = new Set([
 ]);
 
 let mainWindow = null;
-let settings = { outputDir: '', quality: 'best', autoSniff: true, adblock: true, lang: 'en' };
+let settings = {
+  outputDir: '', quality: 'best', autoSniff: true, adblock: true, lang: 'en',
+  autoCleanPlayer: false, autoCleanExcluded: [], blockedHosts: [],
+};
+
+// Popups, off-site navigations and redirects are blocked while a page has video.
+// These fields keep the state for that guard and for the unified protection count.
+let navigationBypassUntil = 0;
+let popupsBlocked = 0;
+let redirectsBlocked = 0;
+const notifiedProtectionHosts = new Set();
+const popupAttempts = new Map();
+const mediaGuard = { active: false, pageUrl: '' };
+const MAX_BLOCKED_HOSTS = 300;
+const MAX_EXCLUDED_SITES = 200;
 
 const LOCALES = require('./ui/locales.js');
 function currentLang() {
@@ -206,11 +222,30 @@ function migrateOldData() {
   } catch { /* ignore */ }
 }
 
+/** Keeps a settings array of hostnames clean and bounded */
+function cleanHostList(value, limit = MAX_BLOCKED_HOSTS) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of value) {
+    const host = String(raw || '').trim().toLowerCase().replace(/^www\./i, '');
+    if (!host || host.length > 253 || seen.has(host)) continue;
+    if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(host)) continue;
+    seen.add(host);
+    out.push(host);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 function loadSettings() {
   try {
     Object.assign(settings, JSON.parse(fs.readFileSync(settingsFile(), 'utf8')));
   } catch { /* first run */ }
   if (!settings.outputDir) settings.outputDir = path.join(app.getPath('downloads'), 'DAVE');
+  settings.autoCleanPlayer = settings.autoCleanPlayer === true;
+  settings.autoCleanExcluded = cleanHostList(settings.autoCleanExcluded, MAX_EXCLUDED_SITES);
+  settings.blockedHosts = cleanHostList(settings.blockedHosts, MAX_BLOCKED_HOSTS);
   adblockState.enabled = settings.adblock !== false;
   try { fs.mkdirSync(settings.outputDir, { recursive: true }); } catch { /* ignore */ }
 }
@@ -255,8 +290,14 @@ function pageInfoOf(details) {
 
 /** Rough domain comparison (eTLD+1) — enough to recognise same-site windows */
 function registrable(hostname) {
-  const parts = String(hostname || '').toLowerCase().replace(/^www\./, '').split('.');
-  if (parts.length <= 2) return parts.join('.');
+  const host = String(hostname || '').toLowerCase().replace(/^www\./, '');
+  if (!host) return '';
+  if (publicSuffix && typeof publicSuffix.getDomain === 'function') {
+    const domain = publicSuffix.getDomain(host);
+    if (domain) return domain;
+  }
+  const parts = host.split('.');
+  if (parts.length <= 2) return host;
   return parts.slice(-2).join('.');
 }
 
@@ -266,8 +307,52 @@ function sameSite(a, b) {
   } catch { return false; }
 }
 
+/** Verification pages that must not be stopped by the playback guard */
+function isVerificationUrl(url) {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    if (/(^|\.)challenges\.cloudflare\.com$/.test(host)) return true;
+    if (host === 'cloudflare.com' || host.endsWith('.cloudflare.com')) {
+      return u.pathname.includes('/cdn-cgi/challenge-platform');
+    }
+    if (/(^|\.)hcaptcha\.com$/.test(host) || /(^|\.)recaptcha\.net$/.test(host)) return true;
+    if (/(^|\.)google\.com$/.test(host) || /(^|\.)gstatic\.com$/.test(host)) {
+      return /^\/recaptcha(\/|$)/.test(u.pathname);
+    }
+    return false;
+  } catch { return false; }
+}
+
 function safeHost(url) {
   try { return new URL(url).host.replace(/^www\./, ''); } catch { return ''; }
+}
+
+/** Hostname without www, used for comparisons and remembered-site lists */
+function hostnameOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./i, '').toLowerCase(); } catch { return ''; }
+}
+
+/** Site key used by the playback guard. Keeps raw IP/localhost hosts intact. */
+function siteKeyOf(url) {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./i, '').toLowerCase();
+    if (!host || host === 'localhost' || host.includes(':') || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) || !host.includes('.')) return host;
+    return registrable(host);
+  } catch { return ''; }
+}
+
+function armMediaGuard(pageUrl) {
+  if (!/^https?:\/\//i.test(String(pageUrl || ''))) return;
+  mediaGuard.active = true;
+  mediaGuard.pageUrl = String(pageUrl);
+}
+
+function looksLikeVideo(kind, contentType, url) {
+  if (kind === 'hls' || kind === 'dash' || kind === 'page') return true;
+  if (kind !== 'file') return false;
+  if (/^video\//i.test(contentType || '')) return true;
+  return /\.(mp4|m4v|webm|mov|mkv)(\?|#|$)/i.test(url || '');
 }
 
 /** URL of the frame that initiated a request (falls back to the request referrer) */
@@ -351,18 +436,19 @@ function addStream(details) {
   }
 
   const url = details.url;
+  const page = pageInfoOf(details);
+  if (looksLikeVideo(info.kind, info.ct, url)) armMediaGuard(page.url);
   const id = crypto.createHash('sha1').update(url).digest('hex').slice(0, 12);
 
   const known = streams.get(id);
   if (known) {
     known.at = Date.now();          // re-detected: refresh ordering
-    known.pageUrl = pageInfoOf(details).url || known.pageUrl;
+    known.pageUrl = page.url || known.pageUrl;
     mainWindow?.webContents.send('stream:seen', id);
     return;
   }
 
   const size = Number(headerOf(details.responseHeaders, 'content-length')) || 0;
-  const page = pageInfoOf(details);
   const frameUrl = requestFrameUrl(details);
   const host = safeHost(url);
   const sourceHost = safeHost(frameUrl);
@@ -534,7 +620,6 @@ async function inspectPlaylist(item) {
 /* ============================== Ad blocking ============================== */
 
 const adblockState = { engine: null, enabled: true, blocked: 0, reason: '' };
-let popupsBlocked = 0;
 let cosmeticCss = '';
 
 const AD_TYPE_MAP = {
@@ -559,10 +644,71 @@ const NEVER_BLOCK_RE = /\.(m3u8|mpd|mp4|m4v|webm|mov|m4s|ts|m4a|mp3|aac|flac|ogg
 // Never block human-verification infrastructure: blocking it makes sites reject the browser
 const CHALLENGE_ALLOW_RE = /(^|\.)(challenges\.cloudflare\.com|cloudflare\.com\/cdn-cgi\/challenge-platform|hcaptcha\.com|recaptcha\.net|google\.com\/recaptcha|turnstile)/i;
 
+/** Remember an ad host that tried to open a popup or redirect during video playback */
+function learnBlockedHost(url, currentUrl) {
+  if (!/^https?:\/\//i.test(String(url || ''))) return false;
+  if (isVerificationUrl(url)) return false;
+  const host = hostnameOf(url);
+  if (!host || host === 'localhost' || host.includes(':') || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host)) return false;
+  if (currentUrl && sameSite(currentUrl, url)) return false;
+  if (!Array.isArray(settings.blockedHosts)) settings.blockedHosts = [];
+  if (settings.blockedHosts.includes(host)) return false;
+  settings.blockedHosts.push(host);
+  if (settings.blockedHosts.length > MAX_BLOCKED_HOSTS) {
+    settings.blockedHosts.splice(0, settings.blockedHosts.length - MAX_BLOCKED_HOSTS);
+  }
+  saveSettings();
+  if (process.env.BV_DEBUG === '1') console.log('PROTECTION_LEARN', host);
+  return true;
+}
+
+/**
+ * Decides whether a page-initiated main-frame navigation should be stopped.
+ * Pure form used by both navigation handlers and the audit.
+ */
+function navigationBlockReason(targetUrl, currentUrl, options = {}) {
+  if (!/^https?:\/\//i.test(String(targetUrl || ''))) return '';
+  if (isVerificationUrl(targetUrl)) return '';
+  if (options.bypass) return '';
+  const targetHost = hostnameOf(targetUrl);
+  if (!targetHost) return '';
+  const currentSite = siteKeyOf(currentUrl);
+  const targetSite = siteKeyOf(targetUrl);
+  if (currentSite && targetSite && currentSite === targetSite) return '';
+  if (Array.isArray(options.learnedHosts) && options.learnedHosts.includes(targetHost)) return 'learned';
+  if (options.guardActive && currentSite && targetSite) return 'guard';
+  return '';
+}
+
+/** Count a blocked popup/navigation and show one actionable toast per host per page */
+function notifyProtection(kind, url, from, options = {}) {
+  if (!/^https?:\/\//i.test(String(url || ''))) return;
+  if (kind === 'popup') popupsBlocked += 1;
+  else redirectsBlocked += 1;
+  if (options.learn) learnBlockedHost(url, from);
+  if (process.env.BV_DEBUG === '1') {
+    console.log('PROTECTION_BLOCK', JSON.stringify({ kind, url: String(url).slice(0, 140), from: String(from || '').slice(0, 90) }));
+  }
+  const host = hostnameOf(url);
+  if (host && !notifiedProtectionHosts.has(host)) {
+    notifiedProtectionHosts.add(host);
+    mainWindow?.webContents.send('protection:blocked', {
+      kind,
+      url,
+      host,
+      from: from || '',
+      total: adblockState.blocked + popupsBlocked + redirectsBlocked,
+    });
+  }
+  pushAdblockStats();
+}
+
 function pushAdblockStats() {
   mainWindow?.webContents.send('adblock:stats', {
     enabled: adblockState.enabled,
     blocked: adblockState.blocked,
+    popups: popupsBlocked,
+    redirects: redirectsBlocked,
     available: Boolean(adblockState.engine),
   });
 }
@@ -806,6 +952,8 @@ async function guestHasVideoElement(guest) {
 }
 
 function addPageExtractionStream(pageUrl, pageTitle, summary) {
+  const hasVideo = (summary.formats || []).some((f) => f.height > 0);
+  if (hasVideo) armMediaGuard(pageUrl);
   const id = crypto.createHash('sha1').update(`page:${pageUrl}`).digest('hex').slice(0, 12);
   if (streams.has(id)) return;
 
@@ -845,7 +993,6 @@ function addPageExtractionStream(pageUrl, pageTitle, summary) {
 
   // Interface sounds from the page's own host are not video links. Hide them now
   // that the authoritative page-level formats are available.
-  const hasVideo = (summary.formats || []).some((f) => f.height > 0);
   if (!hasVideo) return;
   const pageHost = safeHost(pageUrl);
   const hiddenIds = [];
@@ -862,7 +1009,7 @@ function addPageExtractionStream(pageUrl, pageTitle, summary) {
   }
 }
 
-async function runPageExtraction(pageUrl, pageTitle) {
+async function runPageExtraction(pageUrl, pageTitle, guest, seq) {
   if (!isExtractablePage(pageUrl) || findPageCard(pageUrl)) return;
   if (pageExtraction.running.has(pageUrl)) return;
   pageExtraction.running.add(pageUrl);
@@ -879,6 +1026,10 @@ async function runPageExtraction(pageUrl, pageTitle) {
     }
     if (!summary || (!(summary.formats || []).length && !summary.direct)) return;
     if (findPageCard(pageUrl)) return;
+    // The page may have changed while yt-dlp was working. Do not add a card or
+    // arm the navigation guard for a page the user already left.
+    if (guest && (guest.isDestroyed() || guest.getURL() !== pageUrl
+      || (seq !== undefined && pageExtraction.sequence.get(guest.id) !== seq))) return;
     addPageExtractionStream(pageUrl, pageTitle, summary);
     if (process.env.BV_DEBUG === '1') {
       console.log('PAGE_EXTRACT_OK', pageUrl.slice(0, 90), 'formats=', (summary.formats || []).length);
@@ -925,7 +1076,7 @@ function schedulePageExtraction(guest) {
     pageExtraction.timers.delete(key);
     let title = '';
     try { title = guest.getTitle(); } catch { /* ignore */ }
-    runPageExtraction(url, title);
+    runPageExtraction(url, title, guest, seq);
   };
 
   pageExtraction.timers.set(key, setTimeout(tick, PAGE_EXTRACT_DELAY));
@@ -1521,11 +1672,17 @@ function createWindow() {
   mainWindow.once('ready-to-show', () => mainWindow.show());
 
   mainWindow.webContents.on('did-attach-webview', (_e, guest) => {
-    guest.on('did-start-navigation', (_ev, url, isInPlace, isMainFrame) => {
-      if (!isMainFrame || isInPlace) return;
+    const resetPageProtection = () => {
       adblockState.blocked = 0;
+      popupsBlocked = 0;
+      redirectsBlocked = 0;
+      notifiedProtectionHosts.clear();
+      popupAttempts.clear();
+      navigationBypassUntil = 0;
+      mediaGuard.active = false;
+      mediaGuard.pageUrl = '';
       pushAdblockStats();
-    });
+    };
     guest.on('console-message', (_ev, ...a) => {
       const msg = (a[0] && typeof a[0] === 'object' && typeof a[0].message === 'string')
         ? a[0].message
@@ -1537,6 +1694,7 @@ function createWindow() {
       schedulePageExtraction(guest);
     });
     guest.on('did-navigate', () => {
+      resetPageProtection();
       schedulePageExtraction(guest);
     });
     guest.on('did-navigate-in-page', (_ev, _url, isMainFrame) => {
@@ -1549,17 +1707,62 @@ function createWindow() {
       pageExtraction.timers.delete(gid);
       pageExtraction.sequence.delete(gid);
     });
-    guest.setWindowOpenHandler(({ url }) => {
+    guest.on('will-navigate', (details) => {
+      if (!details || details.isMainFrame === false) return;
+      const target = details.url || '';
       const current = guest.getURL();
-      if (process.env.BV_DEBUG === '1') console.log('POPUP:', url, '| from:', current);
-      // Same-site window = usually the video player → open in the same tab
-      if (sameSite(current, url)) {
-        mainWindow?.webContents.send('nav:open', url);
-      } else {
-        // Other-site window = popunder ad → blocked
-        popupsBlocked += 1;
-        mainWindow?.webContents.send('popup:blocked', { url, from: current });
+      const reason = navigationBlockReason(target, current, {
+        bypass: Date.now() < navigationBypassUntil,
+        learnedHosts: settings.blockedHosts,
+        guardActive: mediaGuard.active,
+      });
+      if (!reason) return;
+      details.preventDefault();
+      notifyProtection('navigation', target, current);
+    });
+    guest.on('will-redirect', (details) => {
+      if (!details || details.isMainFrame === false) return;
+      const target = details.url || '';
+      const current = guest.getURL();
+      const reason = navigationBlockReason(target, current, {
+        bypass: Date.now() < navigationBypassUntil,
+        learnedHosts: settings.blockedHosts,
+        guardActive: mediaGuard.active,
+      });
+      if (!reason) return;
+      details.preventDefault();
+      const initiatorUrl = details.initiator && details.initiator.url ? details.initiator.url : '';
+      const learn = reason === 'guard' && !(initiatorUrl && sameSite(initiatorUrl, target));
+      notifyProtection('redirect', target, current, { learn });
+    });
+    guest.setWindowOpenHandler((details) => {
+      const url = details.url || '';
+      const current = guest.getURL();
+      if (process.env.BV_DEBUG === '1') {
+        console.log('POPUP:', url, '| disposition:', details.disposition, '| from:', current);
       }
+      if (!/^https?:\/\//i.test(url)) return { action: 'deny' };
+      if (isVerificationUrl(url)) {
+        // Human-verification flows should remain usable.
+        mainWindow?.webContents.send('nav:open', url);
+        return { action: 'deny' };
+      }
+      // Never let a page-initiated window replace the page or open an ad tab.
+      // The toast action lets the user open it explicitly when it is legitimate.
+      // Only repeated off-site popups during video are remembered, so a single
+      // intentional popup (login, share, payment) is not permanently blocked.
+      const referrerUrl = details.referrer && details.referrer.url ? details.referrer.url : '';
+      const ownSitePopup = sameSite(current, url) || (referrerUrl && sameSite(referrerUrl, url));
+      let learn = false;
+      if (mediaGuard.active && !ownSitePopup) {
+        const host = hostnameOf(url);
+        if (host) {
+          const count = (popupAttempts.get(host) || 0) + 1;
+          popupAttempts.set(host, count);
+          learn = count >= 2;
+        }
+      }
+      notifyProtection('popup', url, current, { learn });
       return { action: 'deny' };
     });
     guest.on('enter-html-full-screen', () => mainWindow?.setFullScreen(true));
@@ -1584,6 +1787,10 @@ function createWindow() {
 /* ============================== IPC ============================== */
 
 function registerIpc() {
+  // DAVE's own navigation actions (address bar, back/forward, clean player, blocked-link action)
+  // must be allowed even while the page guard is active.
+  ipcMain.on('nav:allow', () => { navigationBypassUntil = Date.now() + 4000; });
+
   /* ------------------------------ Bookmarks ------------------------------ */
 
   ipcMain.handle('bookmarks:list', () => readBookmarks());
@@ -1626,6 +1833,8 @@ function registerIpc() {
   ipcMain.handle('adblock:state', () => ({
     enabled: adblockState.enabled,
     blocked: adblockState.blocked,
+    popups: popupsBlocked,
+    redirects: redirectsBlocked,
     available: Boolean(adblockState.engine),
     reason: adblockState.reason,
   }));
@@ -1639,6 +1848,8 @@ function registerIpc() {
     return {
       enabled: adblockState.enabled,
       blocked: adblockState.blocked,
+      popups: popupsBlocked,
+      redirects: redirectsBlocked,
       available: Boolean(adblockState.engine),
       reason: adblockState.reason,
     };
@@ -1817,6 +2028,13 @@ function registerIpc() {
       if (typeof patch.outputDir === 'string' && patch.outputDir.trim()) settings.outputDir = patch.outputDir.trim();
       if (typeof patch.quality === 'string') settings.quality = patch.quality;
       if (typeof patch.autoSniff === 'boolean') settings.autoSniff = patch.autoSniff;
+      if (typeof patch.autoCleanPlayer === 'boolean') settings.autoCleanPlayer = patch.autoCleanPlayer;
+      if (Array.isArray(patch.autoCleanExcluded)) {
+        settings.autoCleanExcluded = cleanHostList(patch.autoCleanExcluded, MAX_EXCLUDED_SITES);
+      }
+      if (Array.isArray(patch.blockedHosts)) {
+        settings.blockedHosts = cleanHostList(patch.blockedHosts, MAX_BLOCKED_HOSTS);
+      }
       if (typeof patch.adblock === 'boolean') {
         settings.adblock = patch.adblock;
         adblockState.enabled = patch.adblock;
@@ -2030,13 +2248,14 @@ async function runPersistTest() {
     try { await guest.executeJavaScript("window.open('https://ads.doubleclick.net/popunder','_blank')", true); } catch { /* ignore */ }
   }
   await new Promise((r) => setTimeout(r, 800));
+  const popupCount = popupsBlocked;
 
   // Simulate an ad redirect: navigate to another page
   await view(`${go}${JSON.stringify('file://' + path.join(APP_ROOT, 'test', 'ads.html'))})`);
   await new Promise((r) => setTimeout(r, 4000));
   const after = streams.size;
 
-  const result = { ok: before > 0 && after >= before && popupsBlocked > 0, before, after, popups: popupsBlocked };
+  const result = { ok: before > 0 && after >= before && popupCount > 0, before, after, popups: popupCount };
   console.log('PERSIST_RESULT:' + JSON.stringify(result));
   app.exit(result.ok ? 0 : 1);
 }
@@ -2256,8 +2475,16 @@ async function runAudit() {
     add('ui.title-version', String(title).includes(app.getVersion()), { title });
 
     const apiKeys = await ui('Object.keys(window.blobVideo || {})');
-    const need = ['getStreams', 'getFormats', 'download', 'cancelDownload', 'history', 'getSettings', 'playerToken', 'onStreamFound', 'onDownloadEvent', 'onAdblockStats'];
+    const need = ['getStreams', 'getFormats', 'download', 'cancelDownload', 'history', 'getSettings', 'playerToken', 'onStreamFound', 'onDownloadEvent', 'onAdblockStats', 'allowNavigation', 'onProtectionBlocked', 'siteKey'];
     add('ui.preload-api', need.every((k) => apiKeys.includes(k)), { count: apiKeys.length });
+    const cleanControls = await ui(`Boolean(document.querySelector('#auto-clean')
+      && document.querySelector('#auto-clean-exceptions')
+      && document.querySelector('#btn-exclude-site')
+      && document.querySelector('#btn-clear-blocked')
+      && document.querySelector('#blocked-hint'))`);
+    add('ui.clean-controls', cleanControls);
+    const siteKeyProbe = await ui("window.blobVideo.siteKey('https://www.news.foo.co.uk/a')");
+    add('ui.site-key', siteKeyProbe === 'foo.co.uk', { siteKey: siteKeyProbe });
 
     /* ---------- 3) Sniffing ---------- */
     await view('file://' + path.join(APP_ROOT, 'test', 'selftest.html'));
@@ -2281,6 +2508,14 @@ async function runAudit() {
     await sleep(9000);
     const afterReload = streams.size;
     add('sniff.restore-after-clear', afterClear === 0 && afterReload > 0, { afterClear, afterReload });
+    let popupGuard = {};
+    try {
+      const before = popupsBlocked;
+      await guestWc().executeJavaScript("window.open('http://127.0.0.1:9/audit-popup', '_blank')", true);
+      await sleep(500);
+      popupGuard = { before, after: popupsBlocked, counted: popupsBlocked === before + 1 };
+    } catch (e) { popupGuard = { error: String(e && e.message) }; }
+    add('protection.popup-block', popupGuard.counted === true, popupGuard);
 
     /* ---------- 4) Formats ---------- */
     let formatSummary = null;
@@ -2377,6 +2612,37 @@ async function runAudit() {
     await ui("document.getElementById('btn-adblock').click()");
     await sleep(400);
     add('adblock.toggle', off && adblockState.enabled === true);
+    const reasonOff = navigationBlockReason('https://ads.other.test/x', 'https://news.example.com/a', {
+      bypass: false, learnedHosts: [], guardActive: false,
+    });
+    const reasonOn = navigationBlockReason('https://ads.other.test/x', 'https://news.example.com/a', {
+      bypass: false, learnedHosts: [], guardActive: true,
+    });
+    const reasonSame = navigationBlockReason('https://www.news.example.com/b', 'https://news.example.com/a', {
+      bypass: false, learnedHosts: [], guardActive: true,
+    });
+    const reasonLearned = navigationBlockReason('https://ads.other.test/x', 'https://news.example.com/a', {
+      bypass: false, learnedHosts: ['ads.other.test'], guardActive: false,
+    });
+    const reasonBypass = navigationBlockReason('https://ads.other.test/x', 'https://news.example.com/a', {
+      bypass: true, learnedHosts: [], guardActive: true,
+    });
+    const reasonChallenge = navigationBlockReason('https://challenges.cloudflare.com/turnstile', 'https://news.example.com/a', {
+      bypass: false, learnedHosts: [], guardActive: true,
+    });
+    const reasonSpoof = navigationBlockReason('https://ads.other.test/?next=turnstile', 'https://news.example.com/a', {
+      bypass: false, learnedHosts: [], guardActive: true,
+    });
+    const reasonPsl = navigationBlockReason('https://ads.bar.co.uk/x', 'https://news.foo.co.uk/', {
+      bypass: false, learnedHosts: [], guardActive: true,
+    });
+    const reasonSameLearned = navigationBlockReason('https://ads.other.test/next', 'https://ads.other.test/current', {
+      bypass: false, learnedHosts: ['ads.other.test'], guardActive: false,
+    });
+    add('protection.nav-rules', reasonOff === '' && reasonOn === 'guard' && reasonSame === ''
+      && reasonLearned === 'learned' && reasonBypass === '' && reasonChallenge === '' && reasonSpoof === 'guard'
+      && reasonPsl === 'guard' && reasonSameLearned === '',
+    { reasonOff, reasonOn, reasonSame, reasonLearned, reasonBypass, reasonChallenge, reasonSpoof, reasonPsl, reasonSameLearned });
 
     /* ---------- 7) Player ---------- */
     const playerUrl = 'file://' + path.join(UI_DIR, 'player.html')
@@ -2510,6 +2776,12 @@ async function runAudit() {
     const cardCount = await ui("document.querySelectorAll('.card').length");
     const visible = [...streams.values()].filter((s) => !s.hidden).length;
     add('ui.stream-cards', Number(cardCount) >= 1 && Number(cardCount) <= visible, { cards: cardCount, visible });
+    const cleanWatch = await ui(`(() => {
+      const span = document.querySelector('.card .btn.watch span');
+      const btn = document.querySelector('.card .btn.watch');
+      return { label: span ? span.textContent.trim() : '', key: span ? span.getAttribute('data-i18n') : '', primary: Boolean(btn && btn.classList.contains('primary')) };
+    })()`);
+    add('ui.clean-watch-label', cleanWatch.key === 'card.watchClean' && cleanWatch.label.length > 0 && cleanWatch.primary === true, cleanWatch);
 
     /* ---------- 7g) Player audio/video recording ---------- */
     await view('file://' + path.join(APP_ROOT, 'test', 'selftest.html'));
@@ -2592,14 +2864,34 @@ async function runAudit() {
     /* ---------- 8) History & settings ---------- */
     add('history.entries', readHistory().length >= 3, { count: readHistory().length });
 
+    const origAutoClean = settings.autoCleanPlayer;
+    const origAutoExcluded = settings.autoCleanExcluded;
+    const origBlockedHosts = settings.blockedHosts;
     settings.adblock = false;
+    settings.autoCleanPlayer = true;
+    settings.autoCleanExcluded = ['example.test'];
+    settings.blockedHosts = ['ads.example.test'];
     saveSettings();
     let persisted = false;
-    try { persisted = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')).adblock === false; } catch { /* ignore */ }
+    let persistedProtection = {};
+    try {
+      const saved = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
+      persisted = saved.adblock === false;
+      persistedProtection = {
+        auto: saved.autoCleanPlayer === true,
+        excluded: Array.isArray(saved.autoCleanExcluded) && saved.autoCleanExcluded[0] === 'example.test',
+        blocked: Array.isArray(saved.blockedHosts) && saved.blockedHosts[0] === 'ads.example.test',
+      };
+    } catch { /* ignore */ }
     settings.adblock = true;
+    settings.autoCleanPlayer = origAutoClean;
+    settings.autoCleanExcluded = origAutoExcluded;
+    settings.blockedHosts = origBlockedHosts;
     settings.outputDir = originalOut;
     saveSettings();
     add('settings.persist', persisted);
+    add('protection.settings-persist', persistedProtection.auto === true
+      && persistedProtection.excluded === true && persistedProtection.blocked === true, persistedProtection);
   } catch (e) {
     add('audit.crash', false, { error: String((e && e.stack) || e) });
   } finally {

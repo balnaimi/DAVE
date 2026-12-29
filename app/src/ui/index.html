@@ -157,6 +157,19 @@
             <span data-i18n="settings.split">Auto-split recordings on track change (approximate)</span>
             <input id="split-rec" type="checkbox" />
           </label>
+
+          <label class="field switch-field">
+            <span data-i18n="settings.autoClean">Open videos in the clean player automatically</span>
+            <input id="auto-clean" type="checkbox" />
+          </label>
+          <p class="field-hint" data-i18n="settings.autoCleanHint">Detected videos open directly in the clean player. Sites listed below keep normal browsing instead.</p>
+
+          <div id="auto-clean-exceptions" class="excluded-box hidden">
+            <span class="field-label" data-i18n="settings.autoCleanExcluded">Sites that never auto-open</span>
+            <div id="auto-excluded-list" class="excluded-list"></div>
+            <div id="auto-excluded-empty" class="excluded-empty" data-i18n="settings.autoCleanNone">No excluded sites</div>
+            <button id="btn-exclude-site" class="btn" type="button" data-i18n="settings.autoCleanAdd">Exclude current site</button>
+          </div>
         </div>
 
         <div class="modal-section">
@@ -190,8 +203,10 @@
           <div class="row buttons-row">
             <button id="btn-clear-cache" class="btn" type="button" data-i18n="settings.clearCache">Clear cache</button>
             <button id="btn-clear-all" class="btn danger" type="button" data-i18n="settings.clearCookies">Clear cache + cookies</button>
+            <button id="btn-clear-blocked" class="btn" type="button" data-i18n="settings.clearBlocked">Clear blocked sites</button>
           </div>
           <p class="field-hint" data-i18n="settings.cacheHint">“Clear cache” fixes broken pages and keeps you signed in.</p>
+          <p class="field-hint" id="blocked-hint" data-i18n="settings.blockedHint">Sites that tried to open popups or redirects are remembered and blocked in the future.</p>
         </div>
 
         <div class="about">
