@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.8.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.9.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -30,7 +30,8 @@ clean built-in player without site scripts or overlays, and saves the media you 
 The player remembers where you stopped and supports subtitles; downloads can be paused and resumed,
 including after a restart.
 While a video is present it also blocks page pop-ups and off-site page redirects. It includes a recorder
-for audio that a page plays through an in-browser media pipeline, an ad blocker with per-site exceptions, bookmarks, browsing and
+for audio that a page plays through an in-browser media pipeline, an ad blocker that also bypasses
+anti-ad-blocker notices, bookmarks, browsing and
 download history, and a built-in user guide. The only automatic network request is a GitHub release check, which
 can be turned off in Settings → Updates; it sends no account or usage data. Your media, settings,
 cookies, bookmarks, browsing history, download state, and watch positions stay on your computer: there is no
@@ -47,7 +48,7 @@ account, no telemetry, and no cloud service.
 | **Media capture** | Detects media requests (HLS, DASH, direct files) while you browse. |
 | **Page extraction** | When a video is only delivered to the browser, extracts its formats into one **VIDEO** card with Play and Download. |
 | **Embedded players** | Media inside embedded frames is labelled with the player/server host; repeated HLS entries are collapsed. |
-| **Clean player** | Plays HLS and direct media with a minimal player, no site scripts, no overlays, and remembers your place per video. |
+| **Clean player** | Plays HLS and direct media with a minimal player, no site scripts or overlays, full keyboard control, and remembers your place per video. |
 | **Subtitles** | Lists subtitle tracks found in the stream or page, and loads local `.srt` / `.vtt` files. |
 | **Clean viewing** | The watch action is primary, a ready notice opens the best video in one click, and Settings can open detected videos automatically with per-site exceptions. |
 | **Browsing history** | Every page you visit is saved locally in a searchable history, opened from the toolbar or with `Ctrl+H`. |
@@ -57,7 +58,7 @@ account, no telemetry, and no cloud service.
 | **Formats** | Save recordings as WebM/Opus, MP3 (320 kbps), M4A (AAC 256 kbps), or WAV. |
 | **Track splitting** | Optional approximate split when a playlist moves to the next item. |
 | **Ad blocking** | Bundled filter lists plus a playback guard for pop-ups and off-site redirects. Media and verification challenges are never blocked. |
-| **Site ad exceptions** | Some sites hide content when they detect an ad blocker. DAVE offers to allow ads and trackers for that site only; other sites stay protected and pop-ups and redirects stay blocked. |
+| **Anti-adblock bypass** | Sites that hide content behind an anti-ad-blocker notice are handled automatically: the notice is removed while ads and trackers stay blocked. |
 | **Privacy** | Everything is local: settings, bookmarks, cookies, history, download state, and watch positions stay in your profile. |
 | **Two languages** | English is the default. Switch to Arabic with one toolbar button; the in-app guide is bilingual. |
 | **User guide** | Built in English and Arabic, opened from the toolbar help button, the empty sidebar, or F1. |
@@ -130,15 +131,15 @@ Pinned runtime components (latest stable at release time):
    tracks, and choose **Format** (MP3 for players that require it).
 5. Press **Ctrl+H** or the clock button to open browsing history, search for a page, and click to return
    to it.
-6. If a site hides its content behind a message about ad blocking, choose **Allow ads here** to allow
-   ads and trackers for that site only. Manage the list in Settings.
+6. Sites that hide content behind an anti-ad-blocker notice are handled automatically. DAVE removes the
+   notice while ads and trackers stay blocked.
 7. Switch the interface language at any time with the **EN/AR** button in the toolbar.
 
 ### User guide
 
 Open the built-in guide with the **?** button in the toolbar, the button in the empty sidebar, or **F1**.
-It covers quick start, clean viewing, protection, site ad exceptions, browsing history, downloads,
-recording, bookmarks, player shortcuts and troubleshooting.
+It covers quick start, clean viewing, protection, anti-ad-blocker notices, latest links, browsing
+history, downloads, recording, bookmarks, player shortcuts and troubleshooting.
 
 <p align="center">
   <img src="docs/assets/guide.png" width="900" alt="DAVE in-app user guide" />
@@ -160,19 +161,21 @@ recording, bookmarks, player shortcuts and troubleshooting.
   load a local `.srt` or `.vtt` file. The menu can also turn subtitles off.
 - When you reopen the same video, the clean player offers **Resume** or **Start over**. The saved
   position is cleared when the video ends.
+- The clean player takes keyboard focus as soon as it opens: **Space** or **K** plays/pauses, **Left**/**Right**
+  seeks five seconds, **Up**/**Down** changes volume, **F** toggles fullscreen, and **M** mutes.
+- In the video-links sidebar, the newest link for a page is marked **Latest** and earlier links from
+  that page stay tucked under **Show earlier links**. When the same HLS playlist is detected again with
+  a fresh token, its card uses the new token instead of leaving a stale copy. If the player reports an
+  expired link, go back, reload the page, and choose the **Latest** link.
 
-### Sites that hide content behind ad blocking
+### Sites that hide content while ad blocking is on
 
-<img src="docs/assets/site-ads.png" width="900" alt="DAVE showing an anti-ad-blocker notice with an Allow ads here action on a local demo page" />
-
-- Some sites check for an ad blocker and hide their content behind a message. DAVE detects these
-  anti-ad-blocker overlays and shows a notice with **Allow ads here**.
-- Choosing it turns off ad and tracker blocking for that site only and reloads the page. Ad blocking
-  stays on everywhere else, and page pop-ups and off-site redirects are still blocked.
-- The site is saved in Settings → **Sites where ads and trackers are allowed**. Remove it from that list to
-  block ads and trackers there again.
-- The site is asking you to allow its ads. If you would rather keep ads blocked, leave the site out of
-  the list; the site's content may stay unavailable.
+- Some sites check for an ad blocker and hide their content behind a notice. DAVE detects those
+  anti-ad-blocker overlays and removes them automatically, restoring scrolling.
+- Ads and trackers stay blocked. DAVE does not offer to allow ads on the site to get past the notice,
+  and there is no per-site ad permission to manage.
+- Page pop-ups and playback redirects remain blocked.
+- If a site still hides its content, reload the page or open the detected video in the clean player.
 
 ### Browsing history
 
@@ -188,6 +191,9 @@ recording, bookmarks, player shortcuts and troubleshooting.
 
 `Ctrl+L` address bar · `Ctrl+R` reload · `Ctrl+Shift+R` hard reload · `Ctrl+D` bookmark · `Ctrl+H` browsing history ·
 `Ctrl+Shift+Delete` clear cache · `F1` user guide · `Esc` close dialogs.
+
+Clean player: **Space**/**K** play or pause · **Left**/**Right** seek 5 seconds · **Up**/**Down** volume ·
+**F** fullscreen · **M** mute.
 
 ## Languages
 

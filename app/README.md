@@ -35,8 +35,8 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
   Same-host audio files (interface sounds) are hidden when that succeeds.
 - Custom privileged scheme `bvmedia://` proxy for media (token-gated, cookie copying, three header profiles).
 - Ad blocking engine: `@ghostery/adblocker`; never blocks media URLs or verification infrastructure.
-  `settings.adblockAllowedSites` lists sites where ad blocking is skipped; pop-up and redirect
-  protection still applies. Anti-ad-blocker overlays trigger an "Allow ads here" notice.
+  Anti-ad-blocker overlays are removed in the renderer and scrolling is restored while the same engine
+  keeps blocking ads and trackers. There is no site-allow path.
 - Widevine CDM is initialized through Electron's `components` API before the window opens; a copy of the
   bundled CDM is installed as an offline fallback.
 - Downloads: bundled `yt-dlp` + `ffmpeg`; sequential names (`video01.mp4`), temp folders, progress events.
@@ -58,6 +58,9 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
 - The built-in user guide is a bilingual, scrollable modal. It opens from the toolbar help button, the
   empty Video links sidebar, or F1. F1 is intercepted in every webContents `before-input-event`, so it also
   works while the embedded page has keyboard focus.
+- Video cards are sorted newest-first. The newest card is marked Latest; older cards from the same page
+  are hidden behind a Show earlier links toggle. When the clean player loads, the renderer focuses the
+  webview so its keyboard shortcuts work without clicking the video first.
 - Design tokens are CSS variables in `styles.css`; icons use `<svg class="ic"><use href="#i-..."/></svg>`.
 - RTL support uses logical CSS properties (`padding-inline`, `border-inline-end`, ...).
 
@@ -85,9 +88,9 @@ blocking, playback guard rules, the clean-watch label/controls, the in-app guide
 (HLS/direct/error), download pause/resume/persistence and automatic retry, HLS quality-variant dedupe,
 clean-player fullscreen, subtitle discovery and local subtitle loading, resume playback positions,
 update checking and verified update downloads, browser user-agent stability, browsing history
-recording/search/removal, per-site ad blocking exceptions and their notice, proxy security, cookies,
-downloads UI, recording + split, download history, settings persistence, and language switching
-(including the toolbar button).
+recording/search/removal, automatic anti-adblock bypass with no allow-ads prompt, latest-link
+collapsing, player keyboard focus and seeking, proxy security, cookies, downloads UI, recording + split,
+download history, settings persistence, and language switching (including the toolbar button).
 
 Update checks use GitHub's latest-release API. Set `DAVE_UPDATE_FEED` to a local URL to test against a
 mock release feed. Update files are written to the configured DAVE download folder, verified against the
@@ -134,15 +137,30 @@ the main window and the embedded page.
 The audit snapshots the existing history, runs its browsing-history checks, and
 restores the snapshot before exit so test pages do not remain in the list.
 
-## Per-site ad blocking
+## Anti-adblock bypass
 
-`settings.adblockAllowedSites` holds registrable site keys. The webRequest ad filter skips requests
-whose top-level page site is in this list; pop-up and redirect guards are independent. When a page
-shows a visible overlay with an adblock-like marker (for example an anti-ad-blocker message), the
-renderer offers to allow ads for that site. Choosing the action saves the site, reloads the page, and
-leaves ad blocking enabled for other sites. The same list is managed in Settings. The audit covers
-detection, the action, persistence, settings management, the Settings add button, isolation from other
-sites, and removal.
+When a page becomes ready, `installAntiAdblockBypass` runs a page-level guard that watches for visible
+overlays with adblock-like markers and removes them. It restores scrolling by setting `overflow: auto`
+on the document root and body. The `MutationObserver` stays active for 60 seconds so notices inserted
+by delayed detection scripts are removed before they can block the page. The ad filter is untouched:
+ads and trackers remain blocked, and no per-site allow-ads state exists.
+
+The audit serves `test/anti-adblock.html`, confirms the blocked ad script still sets the page's error
+state, verifies the overlay and scroll lock were removed, and checks that neither the prompt nor the
+old allow-ads UI and strings remain.
+
+## Link cards and player keyboard
+
+Video cards are sorted newest-first within each page group. The newest card receives the Latest badge;
+older cards are hidden until the group's "Show earlier links" toggle is opened. When the clean player
+`player.html` finishes loading, the renderer calls `view.focus()`, so its document-level keyboard handler
+works immediately: Space/K plays or pauses, Left/Right seeks five seconds, Up/Down changes volume, F
+toggles fullscreen, and M mutes. Modified shortcuts are ignored and seek targets are clamped to the
+media duration.
+
+Refreshed HLS playlists whose normalized URL matches an existing visible card create a fresh card and
+hide the old one, so an expired URL is not reused while a fresh token is available. The audit covers
+newest/older card visibility, the earlier-links toggle, and keyboard focus plus arrow seeking.
 
 ## Browser identity
 

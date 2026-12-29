@@ -23,6 +23,7 @@
   <div id="adblock-cover" class="adblock-cover">Ad blocker detected</div>
   <script>
     window.__auditAdState = 'pending';
+    window.__auditOverlayAdded = false;
     var cover = document.getElementById('adblock-cover');
     var script = document.createElement('script');
     script.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-xxxx&audit='
@@ -30,6 +31,8 @@
     script.onload = function () { window.__auditAdState = 'loaded'; };
     script.onerror = function () {
       window.__auditAdState = 'error';
+      window.__auditOverlayAdded = true;
+      document.body.style.overflow = 'hidden';
       cover.style.display = 'flex';
     };
     document.head.appendChild(script);

@@ -101,7 +101,7 @@
       <aside id="sidebar">
         <div class="side-head">
           <h2 data-i18n="sidebar.title">Video links</h2>
-          <p data-i18n="sidebar.subtitle">Grouped by page — quality copies collapsed</p>
+          <p data-i18n="sidebar.subtitle">Grouped by page — latest link first</p>
         </div>
 
         <div id="stream-list"></div>
@@ -165,14 +165,6 @@
             <span data-i18n="settings.adblock">Block ads and trackers</span>
             <input id="adblock-toggle" type="checkbox" />
           </label>
-
-          <div id="adblock-allowed" class="excluded-box">
-            <span class="field-label" data-i18n="settings.adblockAllowed">Sites where ads and trackers are allowed</span>
-            <div id="adblock-allowed-list" class="excluded-list"></div>
-            <div id="adblock-allowed-empty" class="excluded-empty" data-i18n="settings.adblockAllowedNone">No allowed sites</div>
-            <p class="field-hint" data-i18n="settings.adblockAllowedHint">Some sites hide their content when they detect an ad blocker. DAVE turns off its ad and tracker blocking on these sites; pop-ups and redirects stay blocked.</p>
-            <button id="btn-allow-ads-site" class="btn" type="button" data-i18n="settings.adblockAllowedAdd">Allow ads on current site</button>
-          </div>
 
           <label class="field switch-field">
             <span data-i18n="settings.split">Auto-split recordings on track change (approximate)</span>
@@ -352,11 +344,20 @@
           </section>
 
           <section class="guide-section">
-            <h3 data-i18n="guide.adsTitle">Sites that require ads</h3>
+            <h3 data-i18n="guide.bypassTitle">Sites that hide content while ad blocking is on</h3>
             <ul class="guide-list">
-              <li data-i18n="guide.ads1">Some sites show a message and hide their content when they detect an ad blocker. DAVE notices this and offers to allow ads and trackers for that site only.</li>
-              <li data-i18n="guide.ads2">Choose Allow ads here from the notice, or use Settings. Ad blocking stays on for other sites, and pop-ups and redirects stay blocked.</li>
-              <li data-i18n="guide.ads3">To block ads and trackers there again, remove the site from Settings → Sites where ads and trackers are allowed.</li>
+              <li data-i18n="guide.bypass1">Some sites show an ad-blocker notice and temporarily hide their page. DAVE removes that notice automatically and restores scrolling.</li>
+              <li data-i18n="guide.bypass2">Ads and trackers stay blocked. DAVE does not offer to allow ads on the site to get past the notice.</li>
+              <li data-i18n="guide.bypass3">If a site still hides its content, reload the page, or open the video in the clean player.</li>
+            </ul>
+          </section>
+
+          <section class="guide-section">
+            <h3 data-i18n="guide.linksTitle">Choosing the latest link</h3>
+            <ul class="guide-list">
+              <li data-i18n="guide.links1">Each page marks its newest link as Latest. Older links from that page stay under Show earlier links.</li>
+              <li data-i18n="guide.links2">If you switch servers on the page, use the new Latest link. A refreshed stream replaces its older card when DAVE detects it again.</li>
+              <li data-i18n="guide.links3">If a link is expired or protected, go back, reload the page, and choose the Latest link.</li>
             </ul>
           </section>
 
@@ -395,7 +396,8 @@
             <table class="guide-keys">
               <tbody>
                 <tr><td><kbd data-i18n="guide.keySpace">Space</kbd></td><td data-i18n="guide.keyPlayPause">Play or pause (clean player)</td></tr>
-                <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td data-i18n="guide.keySeek">Seek (clean player)</td></tr>
+                <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td data-i18n="guide.keySeek">Seek 5 seconds (clean player)</td></tr>
+                <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td data-i18n="guide.keyVolume">Volume (clean player)</td></tr>
                 <tr><td><kbd>F</kbd></td><td data-i18n="guide.keyFullscreen">Fullscreen (clean player)</td></tr>
                 <tr><td><kbd>M</kbd></td><td data-i18n="guide.keyMute">Mute (clean player)</td></tr>
                 <tr><td><kbd>Ctrl</kbd> + <kbd>H</kbd></td><td data-i18n="guide.keyHistory">Open browsing history</td></tr>

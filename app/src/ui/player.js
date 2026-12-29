@@ -791,15 +791,32 @@ video.addEventListener('error', () => {
     err ? `${codes[err.code] || t('player.code.error')} (${err.code})` : '');
 });
 
+function seekBy(delta) {
+  try {
+    const end = Number.isFinite(video.duration)
+      ? video.duration
+      : (video.seekable.length ? video.seekable.end(video.seekable.length - 1) : NaN);
+    if (!Number.isFinite(end)) {
+      video.currentTime += delta;
+      return;
+    }
+    video.currentTime = Math.max(0, Math.min(end, video.currentTime + delta));
+  } catch { /* ignore */ }
+}
+
 document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const target = e.target;
+  if (target && target.closest && target.closest('input,textarea,select,[contenteditable="true"]')) return;
   const k = e.key.toLowerCase();
+  if (k === ' ' && target && target.closest && target.closest('button,a')) return;
   if (k === ' ' || k === 'k') { e.preventDefault(); if (video.paused) video.play(); else video.pause(); }
-  else if (k === 'arrowright') { video.currentTime += 5; }
-  else if (k === 'arrowleft') { video.currentTime -= 5; }
-  else if (k === 'arrowup') { video.volume = Math.min(1, video.volume + 0.1); }
-  else if (k === 'arrowdown') { video.volume = Math.max(0, video.volume - 0.1); }
-  else if (k === 'f') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); }
-  else if (k === 'm') { video.muted = !video.muted; }
+  else if (k === 'arrowright') { e.preventDefault(); seekBy(5); }
+  else if (k === 'arrowleft') { e.preventDefault(); seekBy(-5); }
+  else if (k === 'arrowup') { e.preventDefault(); video.volume = Math.min(1, video.volume + 0.1); }
+  else if (k === 'arrowdown') { e.preventDefault(); video.volume = Math.max(0, video.volume - 0.1); }
+  else if (k === 'f') { e.preventDefault(); if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); }
+  else if (k === 'm') { e.preventDefault(); video.muted = !video.muted; }
   else if (k === 'escape' && subtitleOpen) { closeSubsMenu(); }
 });
 

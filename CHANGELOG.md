@@ -4,6 +4,29 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.9.0] — 2026-12-29
+
+### Features
+- Replaced the per-site "Allow ads" prompt and settings list with automatic anti-ad-blocker bypass.
+  DAVE removes anti-ad-blocker notices automatically and restores scrolling while ads and trackers
+  remain blocked. There is no per-site ad permission or allow-ads button.
+- The clean player takes keyboard focus when it opens. Space or K plays/pauses, Left/Right seeks five
+  seconds, Up/Down changes volume, F toggles fullscreen, and M mutes. Modified shortcuts are left alone
+  and seek targets are clamped to the media duration.
+- The sidebar marks the newest link for each page as **Latest** and keeps older links behind **Show
+  earlier links**. Refreshed HLS playlists with new tokens replace the previous card, and re-detected
+  cards no longer move outside their page group.
+- Updated the user guide, README and website with the new controls and link behaviour.
+- The audit suite now covers the anti-adblock bypass (with no allow-ads prompt), player keyboard focus
+  and arrow seeking, the newest card, the earlier-links toggle, and removal of the 5.8.0 allow-ads UI.
+
+### Fixes
+- Keyboard shortcuts in the clean player no longer require clicking the video first.
+- Expired or protected links now point back to a page reload and the newest available link.
+- Re-detected stream cards stay inside their page group.
+
+---
+
 ## [5.8.0] — 2026-12-29
 
 ### Features

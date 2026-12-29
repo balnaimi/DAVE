@@ -73,10 +73,6 @@ const loadIndicator = $('load-indicator');
 const downloadsPanel = $('downloads');
 const dlList = $('dl-list');
 const toastWrap = $('toast-wrap');
-const adblockInfo = { enabled: true, allowedSites: [] };
-const adblockPromptedSites = new Set();
-let antiAdblockTimer = null;
-let antiAdblockCheckToken = 0;
 let currentSettings = null;
 
 const settingsModal = $('settings-modal');
@@ -198,6 +194,7 @@ view.addEventListener('dom-ready', () => {
     const r = view.executeJavaScript('window.DAVE_SET_LANG && window.DAVE_SET_LANG(' + JSON.stringify(currentLang) + ')');
     if (r && r.catch) r.catch(() => {});
   } catch { /* ignore */ }
+  installAntiAdblockBypass();
   scheduleBrowsingRecord();
 });
 
@@ -218,17 +215,17 @@ view.addEventListener('did-stop-loading', () => {
   loadIndicator.classList.add('hidden');
   syncNav();
   scheduleBrowsingRecord();
-  scheduleAntiAdblockCheck();
+  installAntiAdblockBypass();
+  try {
+    if (isPlayerUrl(view.getURL())) view.focus();
+  } catch { /* ignore */ }
 });
 
 view.addEventListener('did-start-navigation', (...a) => {
   const ev = a[0] || {};
   const isInPlace = a[2] ?? ev.isInPlace ?? false;
   const isMain = a[3] ?? ev.isMainFrame ?? true;
-  if (isMain) {
-    clearTimeout(historyRecordTimer);
-    cancelAntiAdblockCheck();
-  }
+  if (isMain) clearTimeout(historyRecordTimer);
   // Do not clear captured links: an ad redirect or fallback page should not lose what we found
   if (isMain && !isInPlace) {
     showPast = false;
@@ -276,7 +273,7 @@ view.addEventListener('did-navigate-in-page', (...a) => {
   if (isMain) {
     address.value = isPlayerUrl(url) ? t('address.playerLabel') : url;
     scheduleBrowsingRecord();
-    scheduleAntiAdblockCheck();
+    installAntiAdblockBypass();
   }
   syncNav();
 });
@@ -420,10 +417,20 @@ function createGroup(key, stream) {
 
   streamList.appendChild(el);
 
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'group-more hidden';
+  more.setAttribute('aria-expanded', 'false');
+  body.appendChild(more);
+
   const g = {
-    el, body, titleEl, countEl, metaEl: meta,
+    el, body, titleEl, countEl, metaEl: meta, more,
     ids: new Set(), lastAt: stream.at, pageUrl: stream.pageUrl, pageTitle: stream.pageTitle, wasCurrent: null,
   };
+  more.addEventListener('click', () => {
+    el.classList.toggle('show-older');
+    updateGroupMore(g);
+  });
   groups.set(key, g);
   return g;
 }
@@ -472,6 +479,40 @@ function refreshGroupHead(g) {
   updateGroupMeta(g);
 }
 
+function updateGroupMore(g) {
+  if (!g || !g.more) return;
+  const cards = [...g.body.querySelectorAll(':scope > .card')];
+  const older = Math.max(0, cards.length - 1);
+  g.more.classList.toggle('hidden', older === 0);
+  if (!older) {
+    g.el.classList.remove('show-older');
+    g.more.setAttribute('aria-expanded', 'false');
+    return;
+  }
+  const expanded = g.el.classList.contains('show-older');
+  i18nText(g.more, expanded ? 'sidebar.hideEarlierLinks' : 'sidebar.earlierLinks', expanded ? undefined : { count: older });
+  g.more.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+}
+
+function refreshGroupCards(g) {
+  if (!g) return;
+  const cards = [...g.body.querySelectorAll(':scope > .card')];
+  cards.sort((a, b) => {
+    const sa = streams.get(a.dataset.id);
+    const sb = streams.get(b.dataset.id);
+    return ((sb && sb.at) || 0) - ((sa && sa.at) || 0);
+  });
+  for (const card of cards) g.body.insertBefore(card, g.more);
+  cards.forEach((card, index) => {
+    const latest = index === 0;
+    card.classList.toggle('latest', latest);
+    card.classList.toggle('older', !latest);
+    const badge = card.querySelector('.card-latest');
+    if (badge) badge.classList.toggle('hidden', !latest || cards.length < 2);
+  });
+  updateGroupMore(g);
+}
+
 function pruneGroups() {
   if (groups.size <= MAX_GROUPS) return;
   const victims = [...groups.entries()]
@@ -513,6 +554,8 @@ function removeCardFor(id) {
     section.remove();
     groups.delete(key);
     forgetPageState(key);
+  } else {
+    refreshGroupCards(g);
   }
   updateCounters();
 }
@@ -764,6 +807,10 @@ function makeCard(stream) {
   else if (stream.kind === 'page') i18nText(badge, 'card.video');
   else i18nText(badge, 'card.file');
 
+  const latest = document.createElement('span');
+  latest.className = 'card-latest hidden';
+  i18nText(latest, 'card.latest');
+
   const host = document.createElement('span');
   host.className = 'card-host';
   const hostText = stream.hostLabel || stream.host;
@@ -782,7 +829,7 @@ function makeCard(stream) {
   size.className = 'card-size';
   size.textContent = stream.kind === 'file' ? formatBytes(stream.size) : '';
 
-  top.append(badge, host, variants, size);
+  top.append(badge, latest, host, variants, size);
 
   const url = document.createElement('div');
   url.className = 'card-url';
@@ -956,7 +1003,13 @@ function addStream(stream) {
   }
   if (streams.has(stream.id)) {
     const card = streamList.querySelector(`.card[data-id="${stream.id}"]`);
-    if (card) card.closest('.group').prepend(card);
+    if (card) {
+      const g = groups.get(card.closest('.group')?.dataset.key || '');
+      if (g) {
+        g.body.prepend(card);
+        refreshGroupCards(g);
+      }
+    }
     return;
   }
 
@@ -967,6 +1020,7 @@ function addStream(stream) {
   g.ids.add(stream.id);
   g.lastAt = stream.at;
   refreshGroupHead(g);
+  refreshGroupCards(g);
   updateGroupStates();
   pruneGroups();
   updateCounters();
@@ -982,8 +1036,16 @@ api.onStreamFound(addStream);
 
 api.onStreamSeen((id) => {
   const card = streamList.querySelector(`.card[data-id="${id}"]`);
-  if (card) card.closest('.group').prepend(card);
-  notifyCleanReady(streams.get(id));
+  const stream = streams.get(id);
+  if (card) {
+    const g = groups.get(card.closest('.group')?.dataset.key || '');
+    if (g) {
+      if (stream) stream.at = Date.now();
+      g.body.prepend(card);
+      refreshGroupCards(g);
+    }
+  }
+  notifyCleanReady(stream);
 });
 
 api.onStreamUpdate(({ id, variants, hiddenIds }) => {
@@ -1036,37 +1098,71 @@ api.onSnifferStats(({ segments }) => {
 
 /* ------------------------------- Ad blocking ------------------------------- */
 
-const ANTI_ADBLOCK_PROBE = `(() => {
-  const nodes = document.querySelectorAll('[class*="adblock" i], [id*="adblock" i], [class*="ad-block" i], [id*="ad-block" i], [class*="ad_block" i], [id*="ad_block" i], [class*="anti-ad" i], [id*="anti-ad" i], [class*="antiadblock" i], [id*="antiadblock" i]');
-  for (const el of nodes) {
-    const style = getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue;
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 120 || rect.height < 60) continue;
-    const z = Number.parseInt(style.zIndex, 10) || 0;
-    const overlay = style.position === 'fixed' || style.position === 'absolute' || z >= 100
-      || (rect.width >= window.innerWidth * 0.45 && rect.height >= window.innerHeight * 0.25);
-    if (overlay) return true;
+// Anti-ad-blocker notices are page overlays that hide content when a blocker is
+// detected. They are not ads themselves: remove the overlay and unlock scrolling
+// while the ad/tracker block engine keeps working. The observer catches checks
+// that run after DOMContentLoaded; the initial sweep catches earlier ones.
+const ANTI_ADBLOCK_BYPASS = `(() => {
+  const selector = '[class*="adblock" i], [id*="adblock" i], [class*="ad-block" i], [id*="ad-block" i], [class*="ad_block" i], [id*="ad_block" i], [class*="anti-ad" i], [id*="anti-ad" i], [class*="antiadblock" i], [id*="antiadblock" i]';
+  const isOverlay = (el) => {
+    try {
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 120 || rect.height < 60) return false;
+      const z = Number.parseInt(style.zIndex, 10) || 0;
+      return style.position === 'fixed' || style.position === 'absolute' || z >= 100
+        || (rect.width >= window.innerWidth * 0.45 && rect.height >= window.innerHeight * 0.25);
+    } catch (e) { return false; }
+  };
+  const removeFrom = (root) => {
+    if (!root) return 0;
+    let removed = 0;
+    if (root.nodeType === 1 && root.matches && root.matches(selector) && isOverlay(root)) {
+      root.remove();
+      removed += 1;
+    }
+    if (root.querySelectorAll) {
+      for (const el of root.querySelectorAll(selector)) {
+        if (!el.isConnected) continue;
+        if (isOverlay(el)) { el.remove(); removed += 1; }
+      }
+    }
+    if (removed) {
+      for (const el of [document.documentElement, document.body]) {
+        if (!el) continue;
+        try { el.style.setProperty('overflow', 'auto', 'important'); } catch (e) { /* ignore */ }
+      }
+    }
+    return removed;
+  };
+  if (!window.__daveAntiAdblockGuard) {
+    window.__daveAntiAdblockGuard = true;
+    try {
+      const observer = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          if (!mutation.addedNodes || !mutation.addedNodes.length) continue;
+          for (const node of mutation.addedNodes) removeFrom(node);
+        }
+      });
+      observer.observe(document.documentElement || document, { childList: true, subtree: true });
+      setTimeout(() => { try { observer.disconnect(); } catch (e) { /* ignore */ } }, 60000);
+    } catch (e) { /* ignore */ }
   }
-  return false;
+  removeFrom(document);
+  return true;
 })()`;
 
 function renderAdblock(state) {
   if (!state) return;
   const available = state.available !== false;
   const enabled = Boolean(state.enabled) && available;
-  const allowedSites = Array.isArray(state.allowedSites) ? state.allowedSites : [];
   const ads = Number(state.blocked) || 0;
   const popups = Number(state.popups) || 0;
   const redirects = Number(state.redirects) || 0;
   const total = ads + popups + redirects;
-  adblockInfo.enabled = enabled;
-  adblockInfo.allowedSites = allowedSites;
-  const site = currentSiteKey();
-  const siteAllowed = enabled && Boolean(site) && allowedSites.includes(site);
   btnAdblock.classList.toggle('active', enabled);
   btnAdblock.classList.toggle('off', !enabled);
-  btnAdblock.classList.toggle('site-allowed', siteAllowed);
   adblockCount.textContent = String(total);
   const label = (key) => {
     const vars = { count: total, ads, popups, redirects, total };
@@ -1075,119 +1171,23 @@ function renderAdblock(state) {
     btnAdblock.setAttribute('aria-label', t(key, vars));
   };
   if (!available) label('adblock.unavailable');
-  else if (siteAllowed) label('adblock.siteAllowed');
   else if (enabled) label('adblock.active');
   else label('adblock.off');
-  if (currentSettings) {
-    currentSettings.adblock = Boolean(state.enabled);
-    currentSettings.adblockAllowedSites = allowedSites;
-  }
+  if (currentSettings) currentSettings.adblock = Boolean(state.enabled);
   const toggle = $('adblock-toggle');
   if (toggle) toggle.checked = Boolean(state.enabled);
-  renderAdblockAllowedUI();
 }
 
-function cancelAntiAdblockCheck() {
-  antiAdblockCheckToken += 1;
-  if (antiAdblockTimer) {
-    clearTimeout(antiAdblockTimer);
-    antiAdblockTimer = null;
-  }
-}
-
-function scheduleAntiAdblockCheck() {
-  cancelAntiAdblockCheck();
-  const token = antiAdblockCheckToken;
+function installAntiAdblockBypass() {
   let url = '';
   try { url = view.getURL(); } catch { return; }
   if (!/^https?:\/\//i.test(url) || isPlayerUrl(url)) return;
-  if (!adblockInfo.enabled) return;
-  const site = siteKeyForUrl(url);
-  if (!site || adblockInfo.allowedSites.includes(site) || adblockPromptedSites.has(site)) return;
-  let attempts = 0;
-  const tick = async () => {
-    if (token !== antiAdblockCheckToken) return;
-    attempts += 1;
-    let found = false;
-    try { found = await view.executeJavaScript(ANTI_ADBLOCK_PROBE); } catch { /* page changed */ }
-    if (token !== antiAdblockCheckToken) return;
-    if (found) {
-      antiAdblockTimer = null;
-      promptAllowAdsForSite(site);
-      return;
-    }
-    if (attempts < 10) antiAdblockTimer = setTimeout(tick, 1200);
-    else antiAdblockTimer = null;
-  };
-  antiAdblockTimer = setTimeout(tick, 1200);
-}
-
-async function promptAllowAdsForSite(site) {
-  if (!site || adblockPromptedSites.has(site)) return;
-  if (!adblockInfo.enabled || adblockInfo.allowedSites.includes(site)) return;
-  try {
-    const fresh = await api.adblockState();
-    if (fresh) renderAdblock(fresh);
-  } catch { /* keep current state */ }
-  if (!adblockInfo.enabled || adblockInfo.allowedSites.includes(site)) return;
-  let currentSite = '';
-  try { currentSite = siteKeyForUrl(view.getURL()); } catch { /* ignore */ }
-  if (!currentSite || currentSite !== site) return;
-  adblockPromptedSites.add(site);
-  toast(t('adblock.detected'), 'shield', {
-    actionLabel: t('adblock.allowHere'),
-    duration: 20000,
-    onAction: () => { allowAdsOnSite(site, true); },
-  });
-}
-
-async function allowAdsOnSite(site, reload) {
-  if (!site) return;
-  const next = [...new Set([...(Array.isArray(adblockInfo.allowedSites) ? adblockInfo.allowedSites : []), site])];
-  try { await api.setSettings({ adblockAllowedSites: next }); } catch { return; }
-  adblockInfo.allowedSites = next;
-  if (currentSettings) currentSettings.adblockAllowedSites = next;
-  renderAdblockAllowedUI();
-  try {
-    const state = await api.adblockState();
-    if (state) renderAdblock(state);
-  } catch { /* ignore */ }
-  toast(t('adblock.allowedHere', { site }), 'ok');
-  if (reload) {
-    try {
-      api.allowNavigation();
-      view.reload();
-    } catch { /* ignore */ }
-  }
-}
-
-async function removeAdsAllowedSite(site, reload) {
-  if (!site) return;
-  const next = (Array.isArray(adblockInfo.allowedSites) ? adblockInfo.allowedSites : [])
-    .filter((item) => item !== site);
-  try { await api.setSettings({ adblockAllowedSites: next }); } catch { return; }
-  adblockPromptedSites.add(site);
-  adblockInfo.allowedSites = next;
-  if (currentSettings) currentSettings.adblockAllowedSites = next;
-  renderAdblockAllowedUI();
-  try {
-    const state = await api.adblockState();
-    if (state) renderAdblock(state);
-  } catch { /* ignore */ }
-  toast(t('adblock.blockedHere', { site }), 'ok');
-  if (reload) {
-    try {
-      api.allowNavigation();
-      view.reload();
-    } catch { /* ignore */ }
-  }
+  view.executeJavaScript(ANTI_ADBLOCK_BYPASS).catch(() => {});
 }
 
 btnAdblock.addEventListener('click', async () => {
   const state = await api.toggleAdblock();
   renderAdblock(state);
-  if (state.enabled) scheduleAntiAdblockCheck();
-  else cancelAntiAdblockCheck();
   toast(t(state.enabled ? 'adblock.enabled' : 'adblock.disabled'));
 });
 
@@ -2011,53 +2011,6 @@ async function clearCache(withCookies) {
 
 let autoCleanAfterSettings = false;
 
-function renderAdblockAllowedUI() {
-  if (!currentSettings) return;
-  const box = $('adblock-allowed');
-  if (!box) return;
-  const on = currentSettings.adblock !== false;
-  box.classList.toggle('hidden', !on);
-  if (!on) return;
-
-  const allowed = Array.isArray(currentSettings.adblockAllowedSites) ? currentSettings.adblockAllowedSites : [];
-  const list = $('adblock-allowed-list');
-  if (list) {
-    list.innerHTML = '';
-    for (const host of allowed) {
-      const chip = document.createElement('span');
-      chip.className = 'excluded-chip';
-      const name = document.createElement('span');
-      name.textContent = host;
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.className = 'excluded-remove';
-      remove.textContent = '×';
-      remove.setAttribute('data-i18n-title', 'settings.adblockAllowedRemove');
-      remove.setAttribute('data-i18n-aria', 'settings.adblockAllowedRemove');
-      remove.title = t('settings.adblockAllowedRemove');
-      remove.setAttribute('aria-label', t('settings.adblockAllowedRemove'));
-      remove.addEventListener('click', () => {
-        removeAdsAllowedSite(host, host === currentSiteKey());
-      });
-      chip.append(name, remove);
-      list.appendChild(chip);
-    }
-  }
-  const empty = $('adblock-allowed-empty');
-  if (empty) empty.classList.toggle('hidden', allowed.length > 0);
-
-  const btn = $('btn-allow-ads-site');
-  if (btn) {
-    const site = currentSiteKey();
-    const already = Boolean(site) && allowed.includes(site);
-    const key = !site ? 'settings.adblockAllowedNoSite' : already ? 'settings.adblockAllowedAlready' : 'settings.adblockAllowedAdd';
-    btn.disabled = !site || already;
-    i18nText(btn, key);
-    btn.setAttribute('data-i18n-aria', key);
-    btn.setAttribute('aria-label', t(key));
-  }
-}
-
 function renderAutoCleanUI() {
   if (!currentSettings) return;
   const auto = currentSettings.autoCleanPlayer === true;
@@ -2129,7 +2082,6 @@ async function refreshSettings() {
   $('adblock-toggle').checked = currentSettings.adblock !== false;
   $('split-rec').checked = currentSettings.splitRecordings === true;
   $('auto-clean').checked = currentSettings.autoCleanPlayer === true;
-  renderAdblockAllowedUI();
   renderAutoCleanUI();
   renderBlockedSitesUI();
   renderFormat(currentSettings.recordFormat || 'webm');
@@ -2189,7 +2141,6 @@ $('adblock-toggle').addEventListener('change', async (e) => {
     const state = await api.adblockState();
     renderAdblock(state);
   } catch { /* ignore */ }
-  renderAdblockAllowedUI();
 });
 
 $('split-rec').addEventListener('change', async (e) => {
@@ -2217,13 +2168,6 @@ $('btn-exclude-site').addEventListener('click', () => {
   const excluded = Array.isArray(currentSettings.autoCleanExcluded) ? currentSettings.autoCleanExcluded : [];
   if (excluded.includes(site)) return;
   changeAutoExcluded(site, true);
-});
-
-$('btn-allow-ads-site').addEventListener('click', () => {
-  if (!currentSettings) return;
-  const site = currentSiteKey();
-  if (!site) return;
-  allowAdsOnSite(site, true);
 });
 
 $('btn-clear-blocked').addEventListener('click', async () => {
