@@ -4,6 +4,22 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.5.0] — 2026-12-29
+
+### Features
+- Added an in-app update notifier. At startup DAVE checks GitHub for the latest release and, when a
+  newer version exists, shows a bar below the toolbar with the new version and a Download update
+  button. The download saves the AppImage to the configured DAVE download folder, verifies the
+  SHA-256 digest published by GitHub, and makes it executable. Progress is shown in the bar, and a
+  notification offers to show the downloaded file.
+- Settings → Updates shows the check status, allows a manual check, and includes a “Check for
+  updates automatically” switch (on by default). Automatic checks can be disabled; manual checks
+  still work. The release check is the only automatic request DAVE makes to the network, and it sends
+  no account or usage data.
+- The user guide now has an Updates section describing the alert and download.
+
+---
+
 ## [5.4.2] — 2026-12-29
 
 ### Fixes

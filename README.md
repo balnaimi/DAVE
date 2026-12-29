@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.4.2-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.5.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -29,8 +29,10 @@ DAVE is a personal browser for Linux. It looks for media links while you browse,
 clean built-in player without site scripts or overlays, and saves the media you are allowed to keep.
 While a video is present it also blocks page pop-ups and off-site page redirects. It includes a recorder
 for audio that a page plays through an in-browser media pipeline, an ad blocker, bookmarks, download
-history, and a built-in user guide. Everything runs locally on your computer: there is no account, no
-telemetry, and no cloud service.
+history, and a built-in user guide. The only automatic network request is a GitHub release check, which
+can be turned off in Settings → Updates; it sends no account or usage data. Your media, settings,
+cookies, bookmarks, and history stay on your computer: there is no account, no telemetry, and no cloud
+service.
 
 > **DAVE is intended for personal use and learning.** Use it only with media you own or are otherwise
 > permitted to save. Respect copyright, the terms of the sites you use, and applicable law. The project
@@ -46,6 +48,7 @@ telemetry, and no cloud service.
 | **Clean player** | Plays HLS and direct media with a minimal player, no site scripts, no overlays. |
 | **Clean viewing** | The watch action is primary, a ready notice opens the best video in one click, and Settings can open detected videos automatically with per-site exceptions. |
 | **Downloads** | Merges audio and video, shows progress and history, and saves sequential file names. |
+| **Updates** | Checks GitHub for a newer release at startup, offers a verified AppImage download, and can be turned off in Settings. |
 | **Recorder** | Captures audio that a page plays in real time, including streams decrypted by the page. |
 | **Formats** | Save recordings as WebM/Opus, MP3 (320 kbps), M4A (AAC 256 kbps), or WAV. |
 | **Track splitting** | Optional approximate split when a playlist moves to the next item. |

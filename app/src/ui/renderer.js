@@ -1749,6 +1749,9 @@ async function refreshSettings() {
   renderFormat(currentSettings.recordFormat || 'webm');
   const langSel = $('language-select');
   if (langSel) langSel.value = currentSettings.lang === 'ar' ? 'ar' : 'en';
+  const updateAuto = $('update-auto');
+  if (updateAuto) updateAuto.checked = currentSettings.updateCheck !== false;
+  renderUpdateUi();
   $('about-version').textContent = currentSettings.version;
   $('about-ytdlp').textContent = currentSettings.bundled ? t('settings.bundled') : currentSettings.ytdlp;
   $('about-ffmpeg').textContent = currentSettings.ffmpeg.includes('resources')
@@ -1962,6 +1965,200 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+/* ------------------------------- Updates ------------------------------- */
+
+const updateBar = $('update-bar');
+const updateText = $('update-text');
+const updateProgress = $('update-progress');
+const updateProgressFill = $('update-progress-fill');
+const updateDownloadBtn = $('update-download');
+const updateOpenBtn = $('update-open');
+const updateDismissBtn = $('update-dismiss');
+const updateStatusEl = $('update-status');
+const updateCheckBtn = $('update-check-btn');
+const updateDownloadSettingsBtn = $('update-download-btn');
+const updateOpenSettingsBtn = $('update-open-btn');
+const updateAutoCheckbox = $('update-auto');
+
+let updateUi = null;
+let dismissedUpdateVersion = '';
+
+function updateAutoEnabled() {
+  return !currentSettings || currentSettings.updateCheck !== false;
+}
+
+function applyUpdateState(next, notify) {
+  const previous = updateUi;
+  updateUi = next || null;
+  if (notify && previous && next) {
+    if (previous.status === 'downloading' && next.status === 'downloaded') {
+      const file = next.download && next.download.path;
+      toast(t('update.downloadedToast'), 'ok', {
+        actionLabel: t('common.openFolder'),
+        onAction: () => { if (file) api.openFolder(file); },
+      });
+    } else if (previous.status === 'downloading' && next.status === 'available' && next.downloadError) {
+      toast(t('update.downloadFailed'), 'err');
+    }
+  }
+  renderUpdateUi();
+}
+
+function renderUpdateUi() {
+  if (!updateBar) return;
+  const state = updateUi;
+  const latest = state && state.available && state.latest ? state.latest : null;
+  const version = latest ? latest.version : '';
+  const downloading = Boolean(state && state.status === 'downloading');
+  const downloaded = Boolean(state && state.status === 'downloaded' && state.download && state.download.path);
+  const percent = state && state.download ? Math.max(0, Math.min(100, Number(state.download.percent) || 0)) : 0;
+  const asset = latest ? latest.asset : null;
+  const releaseUrl = latest ? latest.htmlUrl : '';
+  const showBar = Boolean(latest && dismissedUpdateVersion !== version);
+
+  updateBar.classList.toggle('hidden', !showBar);
+  if (showBar) {
+    let message = t('update.available', { version });
+    if (downloading) message = state.download && state.download.total
+      ? t('update.downloading', { version, percent: Math.round(percent) })
+      : t('update.downloadingNoPercent', { version });
+    else if (downloaded) message = t('update.downloaded', { version });
+    else if (state.downloadError) message = t('update.downloadFailedAvailable', { version });
+    updateText.textContent = message;
+
+    updateProgress.classList.toggle('hidden', !downloading);
+    updateProgressFill.style.width = `${percent}%`;
+
+    const canGet = Boolean(asset || releaseUrl);
+    const showDownload = Boolean(state.status === 'available' && canGet);
+    updateDownloadBtn.classList.toggle('hidden', !showDownload);
+    if (showDownload) {
+      updateDownloadBtn.textContent = asset
+        ? (state.downloadError ? t('update.retry') : t('update.download'))
+        : t('update.openRelease');
+    }
+    updateOpenBtn.classList.toggle('hidden', !downloaded);
+  }
+
+  if (updateStatusEl) {
+    let message = '';
+    let tone = '';
+    if (!state) {
+      message = t('update.notChecked');
+    } else if (state.status === 'checking') {
+      message = t('update.checking');
+    } else if (state.status === 'up-to-date') {
+      message = t('update.upToDate');
+    } else if (state.status === 'error') {
+      message = t('update.checkFailed');
+      tone = 'error';
+    } else if (state.status === 'idle') {
+      message = updateAutoEnabled() ? t('update.notChecked') : t('update.autoOff');
+    } else if (state.status === 'downloaded') {
+      message = t('update.downloadedSettings', { version });
+      tone = 'available';
+    } else if (state.status === 'downloading') {
+      message = state.download && state.download.total
+        ? t('update.downloading', { version, percent: Math.round(percent) })
+        : t('update.downloadingNoPercent', { version });
+      tone = 'available';
+    } else if (state.status === 'available') {
+      if (state.downloadError) {
+        message = t('update.downloadFailedAvailable', { version });
+        tone = 'error';
+      } else {
+        message = t('update.available', { version });
+        tone = 'available';
+      }
+    }
+    updateStatusEl.textContent = message;
+    updateStatusEl.classList.toggle('error', tone === 'error');
+    updateStatusEl.classList.toggle('available', tone === 'available');
+  }
+
+  const checking = Boolean(state && state.status === 'checking');
+  const showCheck = !state || ['idle', 'checking', 'up-to-date', 'error'].includes(state.status);
+  if (updateCheckBtn) {
+    updateCheckBtn.classList.toggle('hidden', !showCheck);
+    updateCheckBtn.disabled = checking;
+    updateCheckBtn.textContent = checking ? t('update.checkingButton') : t('settings.checkUpdates');
+  }
+  const canGet = Boolean(latest && (asset || releaseUrl));
+  const showSettingsDownload = Boolean(state && state.status === 'available' && canGet);
+  if (updateDownloadSettingsBtn) {
+    updateDownloadSettingsBtn.classList.toggle('hidden', !showSettingsDownload);
+    if (showSettingsDownload) {
+      updateDownloadSettingsBtn.textContent = asset
+        ? (state.downloadError ? t('update.retry') : t('update.download'))
+        : t('update.openRelease');
+    }
+  }
+  if (updateOpenSettingsBtn) updateOpenSettingsBtn.classList.toggle('hidden', !downloaded);
+  if (updateAutoCheckbox) updateAutoCheckbox.checked = updateAutoEnabled();
+}
+
+async function runUpdateCheck() {
+  if (updateUi && updateUi.status === 'checking') return;
+  try {
+    await api.checkForUpdates();
+  } catch {
+    toast(t('update.checkFailed'), 'err');
+  }
+}
+
+function startUpdateDownload() {
+  if (!updateUi || !updateUi.available || !updateUi.latest) return;
+  if (updateUi.status !== 'available') return;
+  const latest = updateUi.latest;
+  if (!latest.asset) {
+    if (latest.htmlUrl) api.openExternal(latest.htmlUrl);
+    return;
+  }
+  dismissedUpdateVersion = '';
+  api.downloadUpdate().catch(() => {
+    toast(t('update.downloadFailed'), 'err');
+  });
+  renderUpdateUi();
+}
+
+function showUpdateFile() {
+  if (updateUi && updateUi.download && updateUi.download.path) {
+    api.openFolder(updateUi.download.path);
+  }
+}
+
+async function initUpdateUi() {
+  if (updateAutoCheckbox) updateAutoCheckbox.checked = updateAutoEnabled();
+  renderUpdateUi();
+  try {
+    const state = await api.getUpdateState();
+    if (!updateUi) applyUpdateState(state, false);
+    else renderUpdateUi();
+  } catch { /* ignore */ }
+}
+
+api.onUpdateState((state) => applyUpdateState(state, true));
+window.addEventListener('dave:language', () => renderUpdateUi());
+
+if (updateDownloadBtn) updateDownloadBtn.addEventListener('click', startUpdateDownload);
+if (updateOpenBtn) updateOpenBtn.addEventListener('click', showUpdateFile);
+if (updateDismissBtn) updateDismissBtn.addEventListener('click', () => {
+  if (updateUi && updateUi.latest) dismissedUpdateVersion = updateUi.latest.version;
+  renderUpdateUi();
+});
+if (updateCheckBtn) updateCheckBtn.addEventListener('click', runUpdateCheck);
+if (updateDownloadSettingsBtn) updateDownloadSettingsBtn.addEventListener('click', startUpdateDownload);
+if (updateOpenSettingsBtn) updateOpenSettingsBtn.addEventListener('click', showUpdateFile);
+if (updateAutoCheckbox) updateAutoCheckbox.addEventListener('change', async () => {
+  const enabled = updateAutoCheckbox.checked;
+  if (currentSettings) currentSettings.updateCheck = enabled;
+  try { await api.setSettings({ updateCheck: enabled }); } catch { /* ignore */ }
+  if (enabled && (!updateUi || ['idle', 'up-to-date', 'error'].includes(updateUi.status))) {
+    api.checkForUpdates().catch(() => {});
+  }
+  renderUpdateUi();
+});
+
 /* ------------------------------- Init ------------------------------- */
 
 (async function init() {
@@ -1983,6 +2180,7 @@ document.addEventListener('keydown', (e) => {
     const list = await api.getStreams();
     list.forEach(addStream);
   } catch { /* ignore */ }
+  await initUpdateUi();
   updateCounters();
   syncNav();
 })();

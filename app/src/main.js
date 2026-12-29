@@ -1,13 +1,15 @@
 'use strict';
 
 const {
-  app, BrowserWindow, Menu, ipcMain, session, shell, dialog, webContents, protocol, clipboard, components,
+  app, BrowserWindow, Menu, ipcMain, session, shell, dialog, webContents, protocol, clipboard, components, net,
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const { Readable, Transform } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
 let publicSuffix = null;
 try { publicSuffix = require('tldts-experimental'); } catch { /* fallback below */ }
 
@@ -117,7 +119,7 @@ const GENERIC_HLS_FILES = new Set([
 let mainWindow = null;
 let settings = {
   outputDir: '', quality: 'best', autoSniff: true, adblock: true, lang: 'en',
-  autoCleanPlayer: false, autoCleanExcluded: [], blockedHosts: [],
+  autoCleanPlayer: false, autoCleanExcluded: [], blockedHosts: [], updateCheck: true,
 };
 
 // Popups, off-site navigations and redirects are blocked while a page has video.
@@ -253,6 +255,7 @@ function loadSettings() {
   } catch { /* first run */ }
   if (!settings.outputDir) settings.outputDir = path.join(app.getPath('downloads'), 'DAVE');
   settings.autoCleanPlayer = settings.autoCleanPlayer === true;
+  settings.updateCheck = settings.updateCheck !== false;
   settings.autoCleanExcluded = cleanHostList(settings.autoCleanExcluded, MAX_EXCLUDED_SITES);
   settings.blockedHosts = cleanHostList(settings.blockedHosts, MAX_BLOCKED_HOSTS);
   adblockState.enabled = settings.adblock !== false;
@@ -275,6 +278,229 @@ function writeHistory(list) {
     fs.mkdirSync(path.dirname(historyFile()), { recursive: true });
     fs.writeFileSync(historyFile(), JSON.stringify(list.slice(0, 60), null, 2));
   } catch { /* ignore */ }
+}
+
+/* ============================== Updates ============================== */
+
+// The feed can be overridden for local update tests; normal builds use GitHub.
+const UPDATE_FEED = process.env.DAVE_UPDATE_FEED || 'https://api.github.com/repos/balnaimi/DAVE/releases/latest';
+
+let updateCheckPromise = null;
+let updateDownloadPromise = null;
+const updateState = {
+  status: 'idle',        // idle | checking | up-to-date | available | downloading | downloaded | error
+  latest: null,
+  error: '',
+  downloadError: '',
+  download: null,
+};
+
+function parseVersion(value) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(String(value || '').trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+function isNewerVersion(latest, current) {
+  const a = parseVersion(latest);
+  const b = parseVersion(current);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return false;
+}
+
+function normalizeUpdateRelease(release) {
+  if (!release || typeof release !== 'object' || release.draft || release.prerelease) return null;
+  const tag = String(release.tag_name || '').replace(/^v/i, '');
+  const parts = parseVersion(tag);
+  if (!parts) return null;
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  const rawAsset = assets.find((a) => /^DAVE-.*-x86_64\.AppImage$/i.test(String((a && a.name) || '')));
+  let asset = null;
+  if (rawAsset) {
+    const name = path.basename(String(rawAsset.name || ''));
+    const url = String(rawAsset.browser_download_url || '');
+    const digest = /^sha256:[0-9a-f]{64}$/i.test(String(rawAsset.digest || ''))
+      ? String(rawAsset.digest).toLowerCase() : '';
+    if (/^DAVE-.*-x86_64\.AppImage$/i.test(name) && /^https?:\/\//i.test(url)) {
+      asset = {
+        name,
+        url,
+        size: Number(rawAsset.size) || 0,
+        digest,
+      };
+    }
+  }
+  return {
+    version: parts.join('.'),
+    tag: String(release.tag_name || ''),
+    name: String(release.name || ''),
+    htmlUrl: /^https?:\/\//i.test(String(release.html_url || '')) ? String(release.html_url) : '',
+    publishedAt: String(release.published_at || ''),
+    asset,
+  };
+}
+
+function updateViewState() {
+  const latest = updateState.latest;
+  return {
+    status: updateState.status,
+    current: app.getVersion(),
+    latest,
+    available: Boolean(latest && isNewerVersion(latest.version, app.getVersion())),
+    error: updateState.error,
+    downloadError: updateState.downloadError,
+    download: updateState.download,
+  };
+}
+
+function pushUpdateState() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('update:state', updateViewState());
+  }
+}
+
+function checkForUpdates(options = {}) {
+  if (updateCheckPromise) return updateCheckPromise;
+  if (['available', 'downloading', 'downloaded'].includes(updateState.status)) return Promise.resolve(updateViewState());
+  updateState.status = 'checking';
+  updateState.error = '';
+  updateState.downloadError = '';
+  pushUpdateState();
+
+  const feed = options.feedUrl || UPDATE_FEED;
+  updateCheckPromise = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await net.fetch(feed, {
+        headers: {
+          'user-agent': 'DAVE',
+          accept: 'application/vnd.github+json',
+          'x-github-api-version': '2022-11-28',
+        },
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      const latest = normalizeUpdateRelease(data);
+      if (!latest) throw new Error('Unsupported release data');
+      updateState.latest = latest;
+      updateState.status = isNewerVersion(latest.version, app.getVersion()) ? 'available' : 'up-to-date';
+      updateState.error = '';
+    } catch (e) {
+      updateState.status = 'error';
+      updateState.error = String((e && e.message) || e).slice(0, 240);
+    } finally {
+      clearTimeout(timer);
+      updateCheckPromise = null;
+      pushUpdateState();
+    }
+    return updateViewState();
+  })();
+  return updateCheckPromise;
+}
+
+function nextUpdatePath(dir, fileName) {
+  const extension = path.extname(fileName);
+  const stem = fileName.slice(0, fileName.length - extension.length);
+  let index = 0;
+  for (;;) {
+    const candidate = path.join(dir, index === 0 ? fileName : `${stem} (${index})${extension}`);
+    if (!fs.existsSync(candidate)) return candidate;
+    index += 1;
+  }
+}
+
+function downloadUpdate() {
+  if (updateDownloadPromise) return updateDownloadPromise;
+  if (updateState.status === 'downloading' || updateState.status === 'downloaded') {
+    return Promise.resolve(updateViewState());
+  }
+  const latest = updateState.latest;
+  if (!latest || !latest.asset || !isNewerVersion(latest.version, app.getVersion())) {
+    return Promise.resolve(updateViewState());
+  }
+
+  updateState.status = 'downloading';
+  updateState.downloadError = '';
+  updateState.download = {
+    percent: 0,
+    received: 0,
+    total: latest.asset.size || 0,
+  };
+  pushUpdateState();
+
+  updateDownloadPromise = (async () => {
+    const asset = latest.asset;
+    const dir = settings.outputDir;
+    let tempPath = '';
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const finalPath = nextUpdatePath(dir, asset.name);
+      tempPath = path.join(dir, `.dave-update-${process.pid}-${Date.now()}.part`);
+      const response = await net.fetch(asset.url, {
+        headers: {
+          'user-agent': 'DAVE',
+          accept: 'application/octet-stream',
+          'accept-encoding': 'identity',
+        },
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+      const expectedSize = asset.size || Number(response.headers.get('content-length')) || 0;
+      const hash = crypto.createHash('sha256');
+      let received = 0;
+      let lastPush = 0;
+      const progress = new Transform({
+        transform(chunk, _encoding, callback) {
+          received += chunk.length;
+          hash.update(chunk);
+          const now = Date.now();
+          if (now - lastPush >= 250) {
+            lastPush = now;
+            updateState.download = {
+              percent: expectedSize ? Math.min(99.9, (received / expectedSize) * 100) : 0,
+              received,
+              total: expectedSize,
+            };
+            pushUpdateState();
+          }
+          callback(null, chunk);
+        },
+      });
+      await pipeline(Readable.fromWeb(response.body), progress, fs.createWriteStream(tempPath));
+
+      if (expectedSize && received !== expectedSize) throw new Error('Update size mismatch');
+      if (asset.digest) {
+        if (`sha256:${hash.digest('hex')}` !== asset.digest) throw new Error('Update checksum mismatch');
+      }
+
+      fs.renameSync(tempPath, finalPath);
+      tempPath = '';
+      try { fs.chmodSync(finalPath, 0o755); } catch { /* ignore */ }
+      updateState.status = 'downloaded';
+      updateState.download = {
+        percent: 100,
+        received,
+        total: received,
+        filename: path.basename(finalPath),
+        path: finalPath,
+      };
+      updateState.downloadError = '';
+    } catch (e) {
+      try { if (tempPath) fs.rmSync(tempPath, { force: true }); } catch { /* ignore */ }
+      updateState.status = 'available';
+      updateState.downloadError = String((e && e.message) || e).slice(0, 240);
+      updateState.download = null;
+    } finally {
+      updateDownloadPromise = null;
+      pushUpdateState();
+    }
+    return updateViewState();
+  })();
+  return updateDownloadPromise;
 }
 
 /* ============================== Link sniffing ============================== */
@@ -2113,6 +2339,7 @@ function registerIpc() {
       if (typeof patch.recordFormat === 'string' && RECORD_FORMATS.includes(patch.recordFormat)) {
         settings.recordFormat = patch.recordFormat;
       }
+      if (typeof patch.updateCheck === 'boolean') settings.updateCheck = patch.updateCheck;
       if (patch.lang === 'ar' || patch.lang === 'en') settings.lang = patch.lang;
       saveSettings();
       try { fs.mkdirSync(settings.outputDir, { recursive: true }); } catch { /* ignore */ }
@@ -2131,6 +2358,12 @@ function registerIpc() {
     saveSettings();
     return { ok: true, dir: settings.outputDir };
   });
+
+  /* ------------------------------ Updates ------------------------------ */
+
+  ipcMain.handle('update:state', () => updateViewState());
+  ipcMain.handle('update:check', () => checkForUpdates());
+  ipcMain.handle('update:download', () => downloadUpdate());
 }
 
 /* ============================== Self-test modes ============================== */
@@ -2559,7 +2792,7 @@ async function runAudit() {
     add('ui.title-version', String(title).includes(app.getVersion()), { title });
 
     const apiKeys = await ui('Object.keys(window.blobVideo || {})');
-    const need = ['getStreams', 'getFormats', 'download', 'cancelDownload', 'history', 'getSettings', 'playerToken', 'onStreamFound', 'onDownloadEvent', 'onAdblockStats', 'allowNavigation', 'onProtectionBlocked', 'siteKey', 'onGuideToggle'];
+    const need = ['getStreams', 'getFormats', 'download', 'cancelDownload', 'history', 'getSettings', 'playerToken', 'getUpdateState', 'checkForUpdates', 'downloadUpdate', 'onStreamFound', 'onDownloadEvent', 'onAdblockStats', 'allowNavigation', 'onProtectionBlocked', 'siteKey', 'onGuideToggle', 'onUpdateState'];
     add('ui.preload-api', need.every((k) => apiKeys.includes(k)), { count: apiKeys.length });
     const cleanControls = await ui(`Boolean(document.querySelector('#auto-clean')
       && document.querySelector('#auto-clean-exceptions')
@@ -3075,6 +3308,166 @@ async function runAudit() {
       try { if (dedupeServer) dedupeServer.close(); } catch { /* ignore */ }
     }
 
+    /* ---------- 7k) Updates ---------- */
+    let updateServer = null;
+    try {
+      const http = require('node:http');
+      const major = Math.max(0, Number(String(app.getVersion()).split('.')[0]) || 0);
+      const fakeLatest = `${major + 1}.0.0`;
+      const fakeAssetName = `DAVE-${fakeLatest}-x86_64.AppImage`;
+      const fakeAsset = Buffer.alloc(96 * 1024, 0x5a);
+      const fakeDigest = crypto.createHash('sha256').update(fakeAsset).digest('hex');
+      let updatePort = 0;
+      updateServer = http.createServer((req, res) => {
+        if (req.url === '/latest') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            tag_name: `v${fakeLatest}`,
+            name: `DAVE ${fakeLatest} — Audit update`,
+            html_url: 'https://example.com/dave/releases/audit',
+            draft: false,
+            prerelease: false,
+            assets: [{
+              name: fakeAssetName,
+              browser_download_url: `http://127.0.0.1:${updatePort}/${fakeAssetName}`,
+              size: fakeAsset.length,
+              digest: `sha256:${fakeDigest}`,
+            }],
+          }));
+          return;
+        }
+        if (req.url === `/${fakeAssetName}`) {
+          res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fakeAsset.length });
+          res.end(fakeAsset);
+          return;
+        }
+        res.writeHead(404);
+        res.end('not found');
+      });
+      updatePort = await new Promise((resolve) => {
+        updateServer.listen(0, '127.0.0.1', () => resolve(updateServer.address().port));
+      });
+      add('update.version', isNewerVersion(fakeLatest, app.getVersion())
+        && !isNewerVersion(app.getVersion(), app.getVersion())
+        && !isNewerVersion(app.getVersion(), fakeLatest),
+      { current: app.getVersion(), latest: fakeLatest });
+      updateState.status = 'idle';
+      updateState.latest = null;
+      updateState.error = '';
+      updateState.downloadError = '';
+      updateState.download = null;
+      pushUpdateState();
+      const checked = await checkForUpdates({ feedUrl: `http://127.0.0.1:${updatePort}/latest` });
+      await sleep(350);
+      const updateUiProbe = await ui(`(() => ({
+        controls: Boolean(document.getElementById('update-bar')
+          && document.getElementById('update-download')
+          && document.getElementById('update-status')
+          && document.getElementById('update-check-btn')
+          && document.getElementById('update-download-btn')
+          && document.getElementById('update-auto')),
+        barHidden: document.getElementById('update-bar').classList.contains('hidden'),
+        barText: document.getElementById('update-text').textContent,
+        downloadHidden: document.getElementById('update-download').classList.contains('hidden'),
+        openHidden: document.getElementById('update-open').classList.contains('hidden'),
+        settingsStatus: document.getElementById('update-status').textContent,
+        autoChecked: document.getElementById('update-auto').checked
+      }))()`);
+      add('update.check', checked.status === 'available' && checked.available === true
+        && checked.latest && checked.latest.version === fakeLatest
+        && updateUiProbe.controls === true && updateUiProbe.barHidden === false
+        && String(updateUiProbe.barText).includes(fakeLatest)
+        && updateUiProbe.downloadHidden === false && updateUiProbe.openHidden === true
+        && String(updateUiProbe.settingsStatus).includes(fakeLatest)
+        && updateUiProbe.autoChecked === true,
+      { status: checked.status, version: checked.latest && checked.latest.version, ...updateUiProbe });
+
+      // Toggle automatic checks from the Settings dialog.
+      await ui("document.getElementById('btn-settings').click(); true");
+      await sleep(400);
+      const beforeToggle = await ui("document.getElementById('update-auto').checked");
+      await ui(`(() => { const box = document.getElementById('update-auto'); box.checked = false; box.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+      await sleep(350);
+      let savedOff = false;
+      try { savedOff = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')).updateCheck === false; } catch { /* ignore */ }
+      await ui(`(() => { const box = document.getElementById('update-auto'); box.checked = true; box.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+      await sleep(350);
+      let savedOn = false;
+      try { savedOn = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')).updateCheck === true; } catch { /* ignore */ }
+      await ui("document.getElementById('settings-done').click(); true");
+      await sleep(250);
+      add('update.setting', beforeToggle === true && savedOff && savedOn, { beforeToggle, savedOff, savedOn });
+
+      // Download through the banner's visible button.
+      await ui("document.getElementById('update-download').click(); true");
+      let result = null;
+      for (let i = 0; i < 80; i += 1) {
+        await sleep(250);
+        if (updateState.status === 'downloaded'
+          || (updateState.status === 'available' && updateState.downloadError)) {
+          result = updateViewState();
+          break;
+        }
+      }
+      await sleep(350);
+      let fileStat = null;
+      if (result && result.download && result.download.path) {
+        try { fileStat = fs.statSync(result.download.path); } catch { /* ignore */ }
+      }
+      const downloadedUi = await ui(`(() => ({
+        barText: document.getElementById('update-text').textContent,
+        downloadHidden: document.getElementById('update-download').classList.contains('hidden'),
+        openHidden: document.getElementById('update-open').classList.contains('hidden'),
+        settingsStatus: document.getElementById('update-status').textContent,
+        openSettingsHidden: document.getElementById('update-open-btn').classList.contains('hidden')
+      }))()`);
+      add('update.download', Boolean(result && result.status === 'downloaded'
+        && result.download && result.download.filename === fakeAssetName
+        && fileStat && fileStat.size === fakeAsset.length && (fileStat.mode & 0o111) !== 0
+        && String(downloadedUi.barText).includes(fakeLatest)
+        && downloadedUi.downloadHidden === true && downloadedUi.openHidden === false
+        && downloadedUi.openSettingsHidden === false),
+      { status: result && result.status, path: result && result.download && result.download.path, ...downloadedUi });
+
+      // A mismatched checksum must be rejected without leaving another copy.
+      updateState.latest.asset.digest = `sha256:${'0'.repeat(64)}`;
+      updateState.status = 'available';
+      updateState.download = null;
+      updateState.downloadError = '';
+      pushUpdateState();
+      await sleep(300);
+      await ui("document.getElementById('update-download').click(); true");
+      let badResult = null;
+      for (let i = 0; i < 80; i += 1) {
+        await sleep(250);
+        if (updateState.status === 'available' && updateState.downloadError) {
+          badResult = updateViewState();
+          break;
+        }
+        if (updateState.status === 'downloaded') {
+          badResult = updateViewState();
+          break;
+        }
+      }
+      await sleep(300);
+      const updateFiles = fs.readdirSync(auditDir)
+        .filter((f) => f.startsWith(`DAVE-${fakeLatest}-`) && f.endsWith('.AppImage'));
+      add('update.checksum', Boolean(badResult && badResult.status === 'available'
+        && badResult.downloadError && updateFiles.length === 1),
+      { status: badResult && badResult.status, error: badResult && badResult.downloadError, files: updateFiles.join(', ') });
+      updateState.latest.asset.digest = `sha256:${fakeDigest}`;
+    } catch (e) {
+      add('update.error', false, { error: String((e && e.message) || e) });
+    } finally {
+      updateState.status = 'idle';
+      updateState.latest = null;
+      updateState.error = '';
+      updateState.downloadError = '';
+      updateState.download = null;
+      pushUpdateState();
+      try { if (updateServer) updateServer.close(); } catch { /* ignore */ }
+    }
+
     /* ---------- 8) History & settings ---------- */
     add('history.entries', readHistory().length >= 3, { count: readHistory().length });
 
@@ -3187,6 +3580,12 @@ if (!singleLock) {
 
     attachSniffer();
     createWindow();
+
+    setTimeout(() => {
+      if (settings.updateCheck === false) return;
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      checkForUpdates().catch(() => {});
+    }, 2500);
 
     app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
   });

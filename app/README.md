@@ -80,8 +80,13 @@ npm ci
 
 `--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, pop-up
 blocking, playback guard rules, the clean-watch label/controls, the in-app guide and its translations, the player
-(HLS/direct/error), HLS quality-variant dedupe, clean-player fullscreen, proxy security, cookies, downloads UI,
-recording + split, history, settings persistence, and language switching (including the toolbar button).
+(HLS/direct/error), HLS quality-variant dedupe, clean-player fullscreen, update checking and verified
+update downloads, proxy security, cookies, downloads UI, recording + split, history, settings persistence,
+and language switching (including the toolbar button).
+
+Update checks use GitHub's latest-release API. Set `DAVE_UPDATE_FEED` to a local URL to test against a
+mock release feed. Update files are written to the configured DAVE download folder, verified against the
+asset's SHA-256 digest, and marked executable.
 
 ## Versioning
 

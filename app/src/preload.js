@@ -58,6 +58,11 @@ contextBridge.exposeInMainWorld('blobVideo', {
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
   chooseFolder: () => ipcRenderer.invoke('dialog:choose-folder'),
 
+  // Updates
+  getUpdateState: () => ipcRenderer.invoke('update:state'),
+  checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+
   // Events
   onStreamFound: (cb) => on('stream:found', cb),
   onStreamSeen: (cb) => on('stream:seen', cb),
@@ -72,4 +77,5 @@ contextBridge.exposeInMainWorld('blobVideo', {
   onNavOpen: (cb) => on('nav:open', cb),
   onGuideToggle: (cb) => on('guide:toggle', cb),
   onGuestCrashed: (cb) => on('guest:crashed', cb),
+  onUpdateState: (cb) => on('update:state', cb),
 });

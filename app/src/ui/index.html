@@ -82,6 +82,15 @@
       </div>
     </header>
 
+    <div id="update-bar" class="update-bar hidden" role="status" aria-live="polite">
+      <span class="update-icon" aria-hidden="true"><svg class="ic"><use href="#i-download"/></svg></span>
+      <span id="update-text" class="update-text"></span>
+      <div id="update-progress" class="update-progress hidden" aria-hidden="true"><i id="update-progress-fill"></i></div>
+      <button id="update-download" class="btn primary" type="button" data-i18n="update.download">Download update</button>
+      <button id="update-open" class="btn hidden" type="button" data-i18n="update.showFile">Show file</button>
+      <button id="update-dismiss" class="icon-btn small" type="button" data-i18n-title="update.dismiss" data-i18n-aria="update.dismiss"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
+
     <div id="bookmarks-bar" class="hidden">
       <div id="bookmarks-list"></div>
       <button id="bookmarks-all" class="bm-manage" type="button" data-i18n-title="bookmark.manage"><svg class="ic"><use href="#i-chevron"/></svg></button>
@@ -212,6 +221,21 @@
           <p class="field-hint" id="blocked-hint" data-i18n="settings.blockedHint">Sites that tried to open popups or redirects are remembered and blocked in the future.</p>
         </div>
 
+        <div class="modal-section">
+          <span class="section-label" data-i18n="settings.updates">Updates</span>
+          <p id="update-status" class="update-status"></p>
+          <div class="row buttons-row">
+            <button id="update-check-btn" class="btn" type="button" data-i18n="settings.checkUpdates">Check for updates</button>
+            <button id="update-download-btn" class="btn primary hidden" type="button" data-i18n="update.download">Download update</button>
+            <button id="update-open-btn" class="btn hidden" type="button" data-i18n="update.showFile">Show file</button>
+          </div>
+          <label class="field switch-field">
+            <span data-i18n="settings.updateCheck">Check for updates automatically</span>
+            <input id="update-auto" type="checkbox" />
+          </label>
+          <p class="field-hint" data-i18n="settings.updateHint">DAVE checks GitHub for a newer release at startup. No usage data is sent.</p>
+        </div>
+
         <div class="about">
           <div><span data-i18n="settings.version">Version</span><b id="about-version">—</b></div>
           <div><span data-i18n="settings.ytdlp">yt-dlp</span><b id="about-ytdlp">—</b></div>
@@ -306,6 +330,15 @@
               <li data-i18n="guide.save3">For audio that only plays inside the page, start playback and press Record. Use Split to mark separate tracks and Format to choose WebM, MP3, M4A or WAV for the saved file.</li>
               <li data-i18n="guide.save4">Add the current page to bookmarks with the star button in the address bar.</li>
               <li data-i18n="guide.save5">Some DRM-protected videos cannot be opened in the clean player or downloaded. Try the site's own player, or use Record for audio.</li>
+            </ul>
+          </section>
+
+          <section class="guide-section">
+            <h3 data-i18n="guide.updatesTitle">Updates</h3>
+            <ul class="guide-list">
+              <li data-i18n="guide.updates1">DAVE checks GitHub for a newer release at startup. When one is available, a bar at the top offers a Download update button.</li>
+              <li data-i18n="guide.updates2">The update AppImage is saved to your DAVE download folder. Close DAVE and open the new file to use the new version.</li>
+              <li data-i18n="guide.updates3">You can also check for updates in Settings, and turn automatic checks off there.</li>
             </ul>
           </section>
 
