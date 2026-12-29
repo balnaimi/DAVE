@@ -86,7 +86,8 @@ npm ci
 
 `--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, pop-up
 blocking, playback guard rules, the clean-watch label/controls, the in-app guide and its translations, the player
-(HLS/DASH/disguised-TS/direct/error and engine selection), download pause/resume/persistence and automatic retry, HLS quality-variant dedupe,
+(HLS/DASH/disguised-TS/direct/error and engine selection), quality and audio menu selection, playback speed
+and its persistence, picture-in-picture, download pause/resume/persistence and automatic retry, HLS quality-variant dedupe,
 clean-player fullscreen, subtitle discovery and local subtitle loading, resume playback positions,
 update checking and verified update downloads, browser user-agent stability, browsing history
 recording/search/removal, automatic anti-adblock bypass with no allow-ads prompt, latest-link
@@ -131,6 +132,16 @@ those HLS segments as `video/mp2t` so Shaka's TS parser accepts them. Fatal Shak
 errors map to the existing expired,
 not-found, network, decode and stream-failure messages; a network failure
 retries the page once with `direct=1` before giving up.
+
+The **Playback** menu uses Shaka's `getVideoTracks`/`selectVideoTrack` and
+`getAudioTracks`/`selectAudioTrack`. Choosing a manual resolution disables ABR;
+choosing Auto re-enables it. Audio rows are de-duplicated by language, label and
+roles, and the section is hidden unless there is more than one. Speeds are
+limited to `[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]`; the value is saved as
+`settings.playbackRate`, returned by the `meta` endpoint and written by the
+token-gated `bvmedia://rate` endpoint. The PiP button is shown only when
+`document.pictureInPictureEnabled` and `video.requestPictureInPicture` are
+available; the same action is bound to **P**.
 
 Subtitles come from HLS and DASH manifests (through Shaka's native text
 displayer), `.vtt`/`.srt` requests made by the page, and subtitle formats

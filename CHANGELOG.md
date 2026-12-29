@@ -4,6 +4,35 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.11.0] — 2026-12-30
+
+### Features
+- Added a **Playback** menu to the clean player. When the stream offers more
+  than one quality it shows them and switches between **Auto** (adaptive
+  bitrate) and a manual resolution; choosing a quality disables ABR and Auto
+  re-enables it.
+- Added audio-track selection when an HLS or DASH stream carries more than one
+  distinct audio language or rendition. Rows are de-duplicated and show the
+  codec and channel count, and the currently active track is marked.
+- Added playback speeds from 0.5× to 2×. The selected speed is remembered in
+  `settings.playbackRate`, is returned with the clean-player metadata and is
+  saved through the token-gated `bvmedia://rate` route. It applies to HLS,
+  DASH and direct files and survives reopening the player.
+- Added picture-in-picture. A **PiP** button appears when the runtime supports
+  it, its tooltip and pressed state follow the PiP window, and **P** toggles PiP
+  from the keyboard. Escape and outside clicks close the new menu, and the
+  Playback menu stays open after changing speed.
+- Kept the existing DAVE player look, subtitle menu, resume prompt, keyboard
+  shortcuts and error screens. The audio and quality controls use the bundled
+  Shaka Player; no new dependency was added.
+- Updated the user guide, README, website and English/Arabic translations for
+  the Playback menu and picture-in-picture.
+- Added a local DASH fixture with English and Arabic audio. The audit suite now
+  covers manual quality and Auto/ABR, audio switching, speed persistence and
+  picture-in-picture, for a total of **103** checks.
+
+---
+
 ## [5.10.0] — 2026-12-29
 
 ### Features

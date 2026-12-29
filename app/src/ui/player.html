@@ -20,6 +20,9 @@
     .btn:hover { background: #1d2a3b; }
     .btn.primary { background: linear-gradient(180deg, #5b97ff, #3b7bf0); border-color: rgba(76, 141, 255, .65); color: #fff; }
     .btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .btn.icon-only { padding: 6px 8px; }
+    .btn.hidden { display: none; }
+    .btn[aria-expanded="true"], #pip-btn.on { border-color: rgba(76, 141, 255, .65); color: #e6efff; background: #1a2a42; }
     #title { flex: 1; min-width: 0; font-size: 13px; color: #c8d6e8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     #badge { font-size: 10.5px; color: #7ee2b8; background: rgba(52, 211, 153, .12); border: 1px solid rgba(52, 211, 153, .3); border-radius: 20px; padding: 2px 9px; white-space: nowrap; }
     #subs-btn.on { border-color: rgba(76, 141, 255, .75); color: #dce9ff; box-shadow: inset 0 0 0 1px rgba(76, 141, 255, .25); }
@@ -31,6 +34,10 @@
     .subs-item[aria-checked="true"] { background: rgba(76, 141, 255, .15); color: #fff; }
     .subs-item .tick { width: 12px; flex: 0 0 auto; color: #7db0ff; }
     .subs-item .subs-kind { margin-inline-start: auto; font-size: 10.5px; color: #7d90a9; white-space: nowrap; }
+    .rate-row { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 9px 8px; }
+    .rate-chip { border: 1px solid #22303f; background: #101a28; color: #b9c8dc; border-radius: 7px; padding: 5px 8px; font: inherit; font-size: 11.5px; cursor: pointer; }
+    .rate-chip:hover { background: #1a2a3e; color: #fff; }
+    .rate-chip[aria-checked="true"] { border-color: rgba(76, 141, 255, .7); background: rgba(76, 141, 255, .17); color: #fff; }
     .subs-empty { padding: 8px 9px; font-size: 12px; line-height: 1.7; color: #7d90a9; }
     .subs-sep { height: 1px; margin: 6px 4px; background: #1a2838; }
     .subs-file-row { padding: 2px 4px 0; }
@@ -68,7 +75,9 @@
     <header id="bar">
       <button id="back" class="btn" type="button"><svg viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></svg><span data-i18n="player.back">Back</span></button>
       <div id="title" data-i18n="player.title">Clean view</div>
+      <button id="playback-btn" class="btn" type="button" aria-haspopup="menu" aria-expanded="false" data-i18n-title="player.playbackTitle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10"/><circle cx="17" cy="7" r="2"/><path d="M20 17H10"/><circle cx="7" cy="17" r="2"/></svg><span data-i18n="player.playback">Playback</span></button>
       <button id="subs-btn" class="btn" type="button" aria-haspopup="menu" aria-expanded="false"><span data-i18n="player.subtitles">Subtitles</span></button>
+      <button id="pip-btn" class="btn icon-only hidden" type="button" aria-pressed="false" data-i18n-title="player.pictureInPicture" data-i18n-aria="player.pictureInPicture"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="5" rx="1"/></svg></button>
       <span id="badge" data-i18n="player.badge">No ads · No site scripts</span>
     </header>
 
@@ -82,9 +91,13 @@
       <div id="subs-note" class="subs-note"></div>
     </div>
 
+    <div id="playback-menu" class="subs-menu hidden" role="menu">
+      <div id="playback-list"></div>
+    </div>
+
     <div id="video-wrap">
       <video id="video" controls playsinline preload="metadata"></video>
-      <div id="hint" data-i18n="player.hint">Space = play/pause · ← → = seek · F = fullscreen · M = mute</div>
+      <div id="hint" data-i18n="player.hint">Space/K = play/pause · ←/→ = seek 5s · ↑/↓ = volume · F = fullscreen · M = mute · P = PiP</div>
       <div id="resume" class="hidden" role="group" aria-live="polite">
         <div class="resume-copy">
           <strong data-i18n="player.resumeTitle">Continue watching?</strong>

@@ -136,6 +136,7 @@ let mainWindow = null;
 let settings = {
   outputDir: '', quality: 'best', autoSniff: true, adblock: true, lang: 'en',
   autoCleanPlayer: false, autoCleanExcluded: [], blockedHosts: [], updateCheck: true,
+  playbackRate: 1,
 };
 
 // Popups, off-site navigations and redirects are blocked while a page has video.
@@ -148,6 +149,7 @@ const popupAttempts = new Map();
 const mediaGuard = { active: false, pageUrl: '' };
 const MAX_BLOCKED_HOSTS = 300;
 const MAX_EXCLUDED_SITES = 200;
+const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
 const LOCALES = require('./ui/locales.js');
 function currentLang() {
@@ -274,6 +276,8 @@ function loadSettings() {
   settings.updateCheck = settings.updateCheck !== false;
   settings.autoCleanExcluded = cleanHostList(settings.autoCleanExcluded, MAX_EXCLUDED_SITES);
   settings.blockedHosts = cleanHostList(settings.blockedHosts, MAX_BLOCKED_HOSTS);
+  settings.playbackRate = PLAYBACK_RATES.includes(Number(settings.playbackRate))
+    ? Number(settings.playbackRate) : 1;
   delete settings.adblockAllowedSites;
   adblockState.enabled = settings.adblock !== false;
   try { fs.mkdirSync(settings.outputDir, { recursive: true }); } catch { /* ignore */ }
@@ -1396,7 +1400,17 @@ function attachMediaProxy(ses) {
       return protocolJson({
         position: getWatchPosition(key),
         subtitles: subtitlesForPage(page),
+        playbackRate: settings.playbackRate,
       });
+    }
+
+    // Playback speed chosen in the clean player
+    if (url.host === 'rate') {
+      const rate = Number(url.searchParams.get('v'));
+      if (!PLAYBACK_RATES.includes(rate)) return protocolJson({ ok: false }, 400);
+      settings.playbackRate = rate;
+      saveSettings();
+      return protocolJson({ ok: true, playbackRate: rate });
     }
 
     // Playback progress written by the clean player
@@ -4112,6 +4126,97 @@ async function runAudit() {
       add('player.position-resume', false, detail);
     }
 
+    /* ---------- 7a-3b) Player: quality selection ---------- */
+    let qualityState = {};
+    try {
+      await guestWc().executeJavaScript(`(() => {
+        const v = document.querySelector('video');
+        if (v) v.play().catch(() => {});
+        document.getElementById('playback-btn').click();
+        return true;
+      })()`, true);
+      await sleep(400);
+      const qualityMenu = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify((() => {
+        const items = [...document.querySelectorAll('#playback-list [data-height]')];
+        return {
+          open: !document.getElementById('playback-menu').classList.contains('hidden'),
+          items: items.map((item) => ({
+            height: Number(item.dataset.height),
+            checked: item.getAttribute('aria-checked') === 'true',
+          })),
+        };
+      })())`));
+      const heights = qualityMenu.items.map((item) => item.height).filter(Boolean).sort((a, b) => a - b);
+      const low = heights[0];
+      if (!low) {
+        add('player.quality', false, { menu: qualityMenu });
+      } else {
+        await guestWc().executeJavaScript(`(() => {
+          const items = [...document.querySelectorAll('#playback-list [data-height]')];
+          const item = items.find((el) => Number(el.dataset.height) === ${low});
+          if (item) item.click();
+          return true;
+        })()`, true);
+        let selected = {};
+        for (let i = 0; i < 48; i += 1) {
+          await sleep(250);
+          selected = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify((() => {
+            const v = document.querySelector('video');
+            const checked = Boolean(document.querySelector('#playback-list [data-height="${low}"][aria-checked="true"]'));
+            try {
+              const player = shakaPlayer;
+              const active = (player.getVideoTracks() || []).find((track) => track.active) || null;
+              const height = active
+                ? Math.max(Number(active.height) || 0, Math.round((Number(active.width) || 0) * 9 / 16))
+                : 0;
+              return {
+                height,
+                checked,
+                abr: player.getConfiguration().abr.enabled !== false,
+                width: v ? v.videoWidth : 0,
+              };
+            } catch (e) {
+              return { checked, width: v ? v.videoWidth : 0, error: String((e && e.message) || e) };
+            }
+          })())`));
+          if (selected.abr === false && Number(selected.height) === low) break;
+        }
+        await guestWc().executeJavaScript(`(() => {
+          const item = document.querySelector('#playback-list [data-quality="auto"]');
+          if (item) item.click();
+          return true;
+        })()`, true);
+        await sleep(500);
+        const auto = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify((() => {
+          try {
+            return {
+              abr: shakaPlayer.getConfiguration().abr.enabled !== false,
+              checked: Boolean(document.querySelector('#playback-list [data-quality="auto"][aria-checked="true"]')),
+              open: !document.getElementById('playback-menu').classList.contains('hidden'),
+            };
+          } catch (e) {
+            return { error: String((e && e.message) || e) };
+          }
+        })())`));
+        qualityState = { menu: qualityMenu, low, selected, auto };
+        add('player.quality', qualityMenu.open === true && heights.length >= 2
+          && selected.abr === false && Number(selected.height) === low
+          && auto.abr === true && auto.checked === true, qualityState);
+      }
+      await guestWc().executeJavaScript(`(() => {
+        if (!document.getElementById('playback-menu').classList.contains('hidden')) {
+          document.getElementById('playback-btn').click();
+        }
+        const v = document.querySelector('video');
+        if (v) v.pause();
+        return true;
+      })()`).catch(() => {});
+      await sleep(500);
+      clearWatchPosition(auditPlayerKey);
+    } catch (e) {
+      add('player.quality', false, { error: String((e && e.message) || e).slice(0, 160) });
+    }
+
     /* ---------- 7a-4) Player: subtitles from an HLS manifest ---------- */
     let hlsSubtitles = {};
     try {
@@ -4245,6 +4350,7 @@ async function runAudit() {
     /* ---------- 7c) Player: local DASH stream ---------- */
     let dashServer = null;
     const dashKey = `audit-dash-${auditStamp}`;
+    const originalDashRate = settings.playbackRate;
     try {
       const http = require('node:http');
       const dashDir = path.join(APP_ROOT, 'test', 'dash');
@@ -4252,7 +4358,7 @@ async function runAudit() {
       dashServer = http.createServer((req, res) => {
         const reqUrl = new URL(req.url, 'http://127.0.0.1');
         const name = decodeURIComponent(reqUrl.pathname.slice(1));
-        if (!/^(?:manifest\.mpd|init-[01]\.m4s|chunk-[01]-\d{5}\.m4s)$/.test(name)) {
+        if (!/^(?:manifest\.mpd|init-[0-2]\.m4s|chunk-[0-2]-\d{5}\.m4s)$/.test(name)) {
           res.writeHead(404);
           res.end();
           return;
@@ -4321,6 +4427,135 @@ async function runAudit() {
       }
       add('player.dash', dashProbe.started === true && Number(dashProbe.width) > 0
         && Number(dashProbe.duration) >= 20 && dashProbe.engine === true, dashProbe);
+
+      const controlNames = ['player.audio', 'player.speed', 'player.speed-persist', 'player.pip'];
+      const controlDone = new Set();
+      const control = (name, ok, detail) => {
+        controlDone.add(name);
+        add(name, Boolean(ok), detail || {});
+      };
+      const dashPersistKey = `${dashKey}-persist`;
+      try {
+        await guestWc().executeJavaScript("document.getElementById('playback-btn').click(); true", true);
+        await sleep(400);
+        const menu = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify((() => ({
+          open: !document.getElementById('playback-menu').classList.contains('hidden'),
+          audio: [...document.querySelectorAll('#playback-list [data-audio-language]')].map((b) => ({
+            lang: b.dataset.audioLanguage,
+            label: b.textContent.trim(),
+            checked: b.getAttribute('aria-checked') === 'true',
+          })),
+          rates: [...document.querySelectorAll('#playback-list .rate-chip')].map((b) => b.dataset.rate),
+        }))())`));
+        if (menu.open && menu.audio.length >= 2) {
+          await guestWc().executeJavaScript(`(() => {
+            const item = document.querySelector('#playback-list [data-audio-language="ar"]');
+            if (item) item.click();
+            return true;
+          })()`, true);
+          let audioState = {};
+          for (let i = 0; i < 30; i += 1) {
+            await sleep(250);
+            audioState = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify((() => {
+              try {
+                return {
+                  active: (shakaPlayer.getAudioTracks() || []).filter((t) => t.active).map((t) => t.language),
+                  checked: Boolean(document.querySelector('#playback-list [data-audio-language="ar"][aria-checked="true"]')),
+                };
+              } catch (e) { return { error: String((e && e.message) || e) }; }
+            })())`));
+            if (Array.isArray(audioState.active) && audioState.active.includes('ar')) break;
+          }
+          control('player.audio', Array.isArray(audioState.active) && audioState.active.includes('ar')
+            && audioState.checked === true, { menu: menu.audio, state: audioState });
+        } else {
+          control('player.audio', false, { menu });
+        }
+        let speedState = {};
+        if (menu.open) {
+          await guestWc().executeJavaScript(`(() => {
+            const chip = document.querySelector('#playback-list .rate-chip[data-rate="1.5"]');
+            if (chip) chip.click();
+            return true;
+          })()`, true);
+          await sleep(600);
+          speedState = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify((() => {
+            const v = document.querySelector('video');
+            return {
+              rate: v ? v.playbackRate : 0,
+              checked: Boolean(document.querySelector('#playback-list .rate-chip[data-rate="1.5"][aria-checked="true"]')),
+              open: !document.getElementById('playback-menu').classList.contains('hidden'),
+            };
+          })())`));
+        }
+        let storedRate = null;
+        for (let i = 0; i < 20; i += 1) {
+          try { storedRate = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')).playbackRate; } catch { /* ignore */ }
+          if (Math.abs(Number(storedRate) - 1.5) < 0.01) break;
+          await sleep(150);
+        }
+        control('player.speed', menu.open === true && menu.rates.length >= 5
+          && Math.abs(Number(speedState.rate) - 1.5) < 0.01
+          && speedState.checked === true && Number(storedRate) === 1.5,
+        { menu: menu.rates, state: speedState, stored: storedRate });
+
+        const persistPlayer = 'file://' + path.join(UI_DIR, 'player.html')
+          + '?src=' + encodeURIComponent(dashBase + 'manifest.mpd')
+          + '&type=dash&ref=' + encodeURIComponent(dashBase)
+          + '&title=' + encodeURIComponent('DASH controls audit')
+          + '&key=' + encodeURIComponent(dashPersistKey)
+          + '&t=' + MEDIA_TOKEN;
+        await view(persistPlayer);
+        let persisted = {};
+        for (let i = 0; i < 80; i += 1) {
+          await sleep(250);
+          persisted = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify((() => {
+            const v = document.querySelector('video');
+            if (!v) return {};
+            return {
+              rate: v.playbackRate,
+              playing: !v.paused && v.currentTime > 0,
+              ready: v.readyState,
+              message: document.getElementById('msg').classList.contains('show')
+                ? document.getElementById('msg-title').textContent : '',
+            };
+          })())`));
+          if (persisted.playing && Math.abs(Number(persisted.rate) - 1.5) < 0.01) break;
+        }
+        control('player.speed-persist', Math.abs(Number(persisted.rate) - 1.5) < 0.01, persisted);
+
+        const pipSupport = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify({
+          enabled: document.pictureInPictureEnabled === true,
+          hidden: document.getElementById('pip-btn').classList.contains('hidden'),
+        })`));
+        if (pipSupport.enabled && !pipSupport.hidden) {
+          await guestWc().executeJavaScript("document.getElementById('pip-btn').click(); true", true);
+          await sleep(1000);
+          const entered = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify({
+            isPip: document.pictureInPictureElement === document.querySelector('video'),
+            pressed: document.getElementById('pip-btn').getAttribute('aria-pressed'),
+          })`));
+          await guestWc().executeJavaScript("document.exitPictureInPicture().catch(() => {}); true", true);
+          await sleep(600);
+          const exited = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify({
+            isPip: document.pictureInPictureElement === document.querySelector('video'),
+          })`));
+          control('player.pip', entered.isPip === true && entered.pressed === 'true'
+            && exited.isPip === false, { support: pipSupport, entered, exited });
+        } else {
+          control('player.pip', pipSupport.hidden === true,
+            { support: pipSupport, skipped: 'picture-in-picture unavailable' });
+        }
+        clearWatchPosition(dashPersistKey);
+      } catch (e) {
+        for (const name of controlNames) {
+          if (!controlDone.has(name)) control(name, false, { error: String((e && e.message) || e).slice(0, 160) });
+        }
+      }
+      for (const name of controlNames) {
+        if (!controlDone.has(name)) control(name, false, { error: 'control test did not run' });
+      }
+
       await guestWc().executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) v.pause(); return true; })()`).catch(() => {});
       await sleep(500);
       clearWatchPosition(dashKey);
@@ -4329,6 +4564,8 @@ async function runAudit() {
     } finally {
       try { if (dashServer && dashServer.closeAllConnections) dashServer.closeAllConnections(); } catch { /* ignore */ }
       try { if (dashServer) dashServer.close(); } catch { /* ignore */ }
+      settings.playbackRate = originalDashRate;
+      saveSettings();
     }
 
     /* ---------- 7c-2) Player: HLS TS segments disguised with a BMP header ---------- */
@@ -4592,6 +4829,11 @@ async function runAudit() {
           if (reqUrl.pathname === '/hls/master.m3u8') {
             res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
             res.end(['#EXTM3U', '#EXT-X-STREAM-INF:BANDWIDTH=1247150,RESOLUTION=1280x720', '/hls/second-token/155_hd720b_playlist.m3u8?t=two', ''].join(String.fromCharCode(10)));
+            return;
+          }
+          if (!/\.m3u8$/.test(reqUrl.pathname)) {
+            res.writeHead(404);
+            res.end();
             return;
           }
           res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
