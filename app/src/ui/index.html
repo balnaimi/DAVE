@@ -76,6 +76,7 @@
         </select>
         <button id="btn-streams" class="chip" type="button" data-i18n-title="links.title"><svg class="ic"><use href="#i-list"/></svg><span data-i18n="links.button">Links</span><b id="stream-count">0</b></button>
         <button id="btn-language" class="chip lang" type="button" data-i18n-title="language.switchToAr"><svg class="ic"><use href="#i-globe"/></svg><b id="lang-code">EN</b></button>
+        <button id="btn-browse-history" class="icon-btn" type="button" data-i18n-title="pageHistory.button" data-i18n-aria="pageHistory.button"><svg class="ic"><use href="#i-clock"/></svg></button>
         <button id="btn-help" class="icon-btn" type="button" data-i18n-title="guide.button" data-i18n-aria="guide.button"><svg class="ic"><use href="#i-help"/></svg></button>
         <button id="btn-folder" class="icon-btn" type="button" data-i18n-title="folder.title" data-i18n-aria="folder.title"><svg class="ic"><use href="#i-folder"/></svg></button>
         <button id="btn-settings" class="icon-btn" type="button" data-i18n-title="settings.title" data-i18n-aria="settings.title"><svg class="ic"><use href="#i-settings"/></svg></button>
@@ -266,6 +267,24 @@
       </div>
     </div>
 
+    <div id="browse-history-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="browse-history-title">
+      <div class="modal-card wide">
+        <div class="modal-head">
+          <h2 id="browse-history-title" data-i18n="pageHistory.title">Browsing history</h2>
+          <button id="bh-close" class="icon-btn small" type="button" data-i18n-aria="common.close"><svg class="ic"><use href="#i-close"/></svg></button>
+        </div>
+        <div class="bh-toolbar">
+          <input id="bh-search" class="bh-search" type="search" spellcheck="false" autocomplete="off" data-i18n-placeholder="pageHistory.search" data-i18n-aria="pageHistory.search" />
+          <span id="bh-count" class="bh-count"></span>
+        </div>
+        <div id="bh-list" class="bh-list" role="list"></div>
+        <div class="modal-foot">
+          <button id="bh-clear" class="ghost-btn" type="button" data-i18n="pageHistory.clear">Clear history</button>
+          <button id="bh-done" class="btn primary" type="button" data-i18n="common.done">Done</button>
+        </div>
+      </div>
+    </div>
+
     <div id="bookmarks-modal" class="modal hidden" role="dialog" aria-modal="true">
       <div class="modal-card wide">
         <div class="modal-head">
@@ -325,6 +344,15 @@
           </section>
 
           <section class="guide-section">
+            <h3 data-i18n="guide.historyTitle">Browsing history</h3>
+            <ul class="guide-list">
+              <li data-i18n="guide.history1">Every page you open in the browser is saved automatically. Open History from the toolbar or press Ctrl+H.</li>
+              <li data-i18n="guide.history2">The History window can search titles and addresses, reopen a page, remove single entries, or clear the whole list.</li>
+              <li data-i18n="guide.history3">Browsing history stays in your DAVE profile and is never sent anywhere.</li>
+            </ul>
+          </section>
+
+          <section class="guide-section">
             <h3 data-i18n="guide.saveTitle">Download, record and bookmarks</h3>
             <ul class="guide-list">
               <li data-i18n="guide.save1">Use the quality menu on a card to choose a format, then press Download. Progress appears in the Downloads list at the bottom of the sidebar; past downloads are in Settings → Download history.</li>
@@ -353,6 +381,7 @@
                 <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td data-i18n="guide.keySeek">Seek (clean player)</td></tr>
                 <tr><td><kbd>F</kbd></td><td data-i18n="guide.keyFullscreen">Fullscreen (clean player)</td></tr>
                 <tr><td><kbd>M</kbd></td><td data-i18n="guide.keyMute">Mute (clean player)</td></tr>
+                <tr><td><kbd>Ctrl</kbd> + <kbd>H</kbd></td><td data-i18n="guide.keyHistory">Open browsing history</td></tr>
                 <tr><td><kbd>F1</kbd></td><td data-i18n="guide.keyGuide">Open or close this guide</td></tr>
                 <tr><td><kbd>Esc</kbd></td><td data-i18n="guide.keyEscape">Close dialogs</td></tr>
               </tbody>

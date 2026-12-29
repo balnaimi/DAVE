@@ -76,7 +76,9 @@ const toastWrap = $('toast-wrap');
 
 const settingsModal = $('settings-modal');
 const historyModal = $('history-modal');
+const browseHistoryModal = $('browse-history-modal');
 const guideModal = $('guide-modal');
+let historyRecordTimer = null;
 
 /* ------------------------------- Helpers ------------------------------- */
 
@@ -191,6 +193,7 @@ view.addEventListener('dom-ready', () => {
     const r = view.executeJavaScript('window.DAVE_SET_LANG && window.DAVE_SET_LANG(' + JSON.stringify(currentLang) + ')');
     if (r && r.catch) r.catch(() => {});
   } catch { /* ignore */ }
+  scheduleBrowsingRecord();
 });
 
 function setVideoFullscreen(active) {
@@ -209,12 +212,14 @@ view.addEventListener('did-stop-loading', () => {
   pageLoading.classList.add('hidden');
   loadIndicator.classList.add('hidden');
   syncNav();
+  scheduleBrowsingRecord();
 });
 
 view.addEventListener('did-start-navigation', (...a) => {
   const ev = a[0] || {};
   const isInPlace = a[2] ?? ev.isInPlace ?? false;
   const isMain = a[3] ?? ev.isMainFrame ?? true;
+  if (isMain) clearTimeout(historyRecordTimer);
   // Do not clear captured links: an ad redirect or fallback page should not lose what we found
   if (isMain && !isInPlace) {
     showPast = false;
@@ -223,6 +228,22 @@ view.addEventListener('did-start-navigation', (...a) => {
 });
 
 const isPlayerUrl = (url) => String(url || '').includes('/player.html?');
+
+function scheduleBrowsingRecord() {
+  clearTimeout(historyRecordTimer);
+  historyRecordTimer = setTimeout(() => {
+    historyRecordTimer = null;
+    let url = '';
+    let title = '';
+    try {
+      url = view.getURL();
+      title = view.getTitle();
+    } catch { return; }
+    if (!/^https?:\/\//i.test(url)) return;
+    if (isPlayerUrl(url)) return;
+    api.addPageHistory({ url, title }).catch(() => {});
+  }, 600);
+}
 
 view.addEventListener('did-navigate', (...a) => {
   const url = a[1] || (a[0] && a[0].url) || '';
@@ -243,7 +264,10 @@ view.addEventListener('did-navigate', (...a) => {
 view.addEventListener('did-navigate-in-page', (...a) => {
   const url = a[1] || (a[0] && a[0].url) || '';
   const isMain = a[2] ?? (a[0] && a[0].isMainFrame) ?? true;
-  if (isMain) address.value = isPlayerUrl(url) ? t('address.playerLabel') : url;
+  if (isMain) {
+    address.value = isPlayerUrl(url) ? t('address.playerLabel') : url;
+    scheduleBrowsingRecord();
+  }
   syncNav();
 });
 
@@ -257,6 +281,7 @@ function applyTitle(pageTitle) {
 
 view.addEventListener('page-title-updated', (...a) => {
   applyTitle(a[1] || (a[0] && a[0].title) || '');
+  scheduleBrowsingRecord();
 });
 
 view.addEventListener('did-fail-load', (...a) => {
@@ -1206,6 +1231,143 @@ $('bm-clear').addEventListener('click', async () => {
   renderBookmarkManager();
 });
 
+/* ------------------------------- Browsing history ------------------------------- */
+
+let pageHistoryEntries = [];
+let browseHistoryReturnFocus = null;
+let browseHistoryLoadToken = 0;
+
+const bhSearch = $('bh-search');
+const bhList = $('bh-list');
+const bhCount = $('bh-count');
+const bhClear = $('bh-clear');
+
+function formatHistoryDate(timestamp) {
+  try {
+    return new Intl.DateTimeFormat(currentLang === 'ar' ? 'ar' : 'en', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(new Date(timestamp));
+  } catch {
+    return new Date(timestamp).toLocaleString();
+  }
+}
+
+function renderBrowseHistory() {
+  if (!bhList) return;
+  const query = String(bhSearch.value || '').trim().toLowerCase();
+  const items = query
+    ? pageHistoryEntries.filter((item) => `${item.title || ''}\n${item.url || ''}`.toLowerCase().includes(query))
+    : pageHistoryEntries;
+  bhList.textContent = '';
+  bhCount.textContent = t('pageHistory.count', { count: items.length });
+  bhClear.disabled = pageHistoryEntries.length === 0;
+
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'bh-empty';
+    empty.textContent = t(pageHistoryEntries.length ? 'pageHistory.noResults' : 'pageHistory.empty');
+    bhList.appendChild(empty);
+    return;
+  }
+
+  for (const entry of items) {
+    const row = document.createElement('div');
+    row.className = 'bh-row';
+    row.setAttribute('role', 'listitem');
+
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'bh-open';
+    open.title = entry.url || '';
+    const title = document.createElement('span');
+    title.className = 'bh-title';
+    title.textContent = entry.title || entry.url || '';
+    const url = document.createElement('span');
+    url.className = 'bh-url';
+    url.textContent = entry.url || '';
+    open.append(title, url);
+    open.addEventListener('click', () => {
+      closeBrowseHistory();
+      navigate(entry.url);
+    });
+
+    const side = document.createElement('div');
+    side.className = 'bh-side';
+    const when = document.createElement('span');
+    when.className = 'bh-when';
+    when.textContent = formatHistoryDate(entry.visitedAt);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'bh-remove';
+    remove.textContent = '×';
+    remove.title = t('pageHistory.removeTitle');
+    remove.setAttribute('aria-label', t('pageHistory.removeTitle'));
+    remove.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      const updated = await api.removePageHistory(entry.url).catch(() => null);
+      if (Array.isArray(updated)) pageHistoryEntries = updated;
+      renderBrowseHistory();
+    });
+    side.append(when, remove);
+    row.append(open, side);
+    bhList.appendChild(row);
+  }
+}
+
+function openBrowseHistory() {
+  if (!browseHistoryModal) return;
+  if (settingsModal && !settingsModal.classList.contains('hidden')) closeSettings();
+  if (historyModal && !historyModal.classList.contains('hidden')) historyModal.classList.add('hidden');
+  const bookmarksModal = $('bookmarks-modal');
+  if (bookmarksModal && !bookmarksModal.classList.contains('hidden')) bookmarksModal.classList.add('hidden');
+  if (guideModal && !guideModal.classList.contains('hidden')) closeGuide();
+  browseHistoryReturnFocus = document.activeElement;
+  bhSearch.value = '';
+  browseHistoryModal.classList.remove('hidden');
+  renderBrowseHistory();
+  setTimeout(() => {
+    if (!browseHistoryModal.classList.contains('hidden')) bhSearch.focus();
+  }, 30);
+  const token = ++browseHistoryLoadToken;
+  api.pageHistory().then((list) => {
+    if (token !== browseHistoryLoadToken) return;
+    pageHistoryEntries = Array.isArray(list) ? list : [];
+    if (!browseHistoryModal.classList.contains('hidden')) renderBrowseHistory();
+  }).catch(() => {});
+}
+
+function closeBrowseHistory() {
+  if (!browseHistoryModal || browseHistoryModal.classList.contains('hidden')) return;
+  browseHistoryModal.classList.add('hidden');
+  if (browseHistoryReturnFocus && browseHistoryReturnFocus.isConnected) browseHistoryReturnFocus.focus();
+  browseHistoryReturnFocus = null;
+}
+
+function toggleBrowseHistory() {
+  if (browseHistoryModal && !browseHistoryModal.classList.contains('hidden')) closeBrowseHistory();
+  else openBrowseHistory();
+}
+
+$('btn-browse-history').addEventListener('click', openBrowseHistory);
+$('bh-close').addEventListener('click', closeBrowseHistory);
+$('bh-done').addEventListener('click', closeBrowseHistory);
+bhSearch.addEventListener('input', renderBrowseHistory);
+bhClear.addEventListener('click', async () => {
+  if (!pageHistoryEntries.length) return;
+  if (!confirm(t('pageHistory.clearConfirm'))) return;
+  const cleared = await api.clearPageHistory().catch(() => false);
+  if (!cleared) return;
+  pageHistoryEntries = [];
+  renderBrowseHistory();
+  toast(t('pageHistory.cleared'), 'ok');
+});
+api.onHistoryToggle(toggleBrowseHistory);
+
+window.addEventListener('dave:language', () => {
+  if (browseHistoryModal && !browseHistoryModal.classList.contains('hidden')) renderBrowseHistory();
+});
+
 /* ------------------------------- Auto-split ------------------------------- */
 
 let splitEnabled = false;
@@ -2002,6 +2164,7 @@ document.addEventListener('keydown', (e) => {
     closeDrawer();
     closeSettings();
     historyModal.classList.add('hidden');
+    closeBrowseHistory();
     $('bookmarks-modal').classList.add('hidden');
     closeGuide();
   }

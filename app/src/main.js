@@ -296,6 +296,98 @@ function writeHistory(list) {
   } catch { /* ignore */ }
 }
 
+/* ============================== Browsing history ============================== */
+
+const browseHistoryFile = () => path.join(app.getPath('userData'), 'browsing-history.json');
+const MAX_BROWSE_HISTORY = 1000;
+let browseHistoryCache = null;
+
+function normalizeBrowseUrl(value) {
+  try {
+    const u = new URL(String(value || ''));
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    if (!u.hostname || u.href.length > 8192) return '';
+    return u.href;
+  } catch { return ''; }
+}
+
+function browseTitleFallback(url) {
+  try { return new URL(url).host.replace(/^www\./i, '') || url; } catch { return String(url || ''); }
+}
+
+function cleanBrowseTitle(value) {
+  let title = String(value || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (title.length > 300) title = `${title.slice(0, 297)}...`;
+  return title;
+}
+
+function readBrowseHistory() {
+  if (Array.isArray(browseHistoryCache)) return browseHistoryCache;
+  let rows = [];
+  try { rows = JSON.parse(fs.readFileSync(browseHistoryFile(), 'utf8')); } catch { /* first run */ }
+  if (!Array.isArray(rows)) rows = [];
+  const seen = new Set();
+  const clean = [];
+  for (const item of rows) {
+    const url = normalizeBrowseUrl(item && item.url);
+    if (!url || seen.has(url)) continue;
+    const visitedAt = Number(item && item.visitedAt);
+    if (!Number.isFinite(visitedAt) || visitedAt <= 0) continue;
+    seen.add(url);
+    clean.push({
+      url,
+      title: cleanBrowseTitle(item && item.title) || browseTitleFallback(url),
+      visitedAt,
+    });
+  }
+  clean.sort((a, b) => b.visitedAt - a.visitedAt);
+  browseHistoryCache = clean.slice(0, MAX_BROWSE_HISTORY);
+  return browseHistoryCache;
+}
+
+function writeBrowseHistory(list) {
+  try {
+    const clean = Array.isArray(list) ? list.slice(0, MAX_BROWSE_HISTORY) : [];
+    browseHistoryCache = clean;
+    fs.mkdirSync(path.dirname(browseHistoryFile()), { recursive: true });
+    fs.writeFileSync(browseHistoryFile(), JSON.stringify(clean, null, 2));
+    return true;
+  } catch { return false; }
+}
+
+function addBrowseHistory(rawUrl, rawTitle) {
+  const url = normalizeBrowseUrl(rawUrl);
+  if (!url) return false;
+  const list = readBrowseHistory();
+  const index = list.findIndex((item) => item.url === url);
+  let previousTitle = '';
+  if (index >= 0) {
+    previousTitle = list[index].title;
+    list.splice(index, 1);
+  }
+  const title = cleanBrowseTitle(rawTitle) || previousTitle || browseTitleFallback(url);
+  list.unshift({ url, title, visitedAt: Date.now() });
+  if (list.length > MAX_BROWSE_HISTORY) list.length = MAX_BROWSE_HISTORY;
+  writeBrowseHistory(list);
+  return true;
+}
+
+function removeBrowseHistory(rawUrl) {
+  const url = normalizeBrowseUrl(rawUrl);
+  const list = readBrowseHistory();
+  if (!url) return list;
+  const index = list.findIndex((item) => item.url === url);
+  if (index >= 0) {
+    list.splice(index, 1);
+    writeBrowseHistory(list);
+  }
+  return list;
+}
+
+function clearBrowseHistory() {
+  return writeBrowseHistory([]);
+}
+
 /* ============================== Subtitles ============================== */
 
 const MAX_SUBTITLE_PAGES = 60;
@@ -2530,7 +2622,11 @@ function attachEditing(contents) {
     }
     if (!(input.control || input.meta) || input.type !== 'keyDown') return;
     const key = String(input.key || '').toLowerCase();
-    if (key === 'c') { contents.copy(); event.preventDefault(); }
+    if (key === 'h') {
+      event.preventDefault();
+      if (!input.isAutoRepeat) mainWindow?.webContents.send('history:toggle');
+    }
+    else if (key === 'c') { contents.copy(); event.preventDefault(); }
     else if (key === 'v') { contents.paste(); event.preventDefault(); }
     else if (key === 'x') { contents.cut(); event.preventDefault(); }
     else if (key === 'a') { contents.selectAll(); event.preventDefault(); }
@@ -2799,6 +2895,13 @@ function registerIpc() {
   });
 
   ipcMain.handle('bookmarks:clear', () => { writeBookmarks([]); return []; });
+
+  /* ------------------------------ Browsing history ------------------------------ */
+
+  ipcMain.handle('browsing:history', () => readBrowseHistory());
+  ipcMain.handle('browsing:history-add', (_e, payload = {}) => addBrowseHistory(payload && payload.url, payload && payload.title));
+  ipcMain.handle('browsing:history-remove', (_e, url) => removeBrowseHistory(url));
+  ipcMain.handle('browsing:history-clear', () => clearBrowseHistory());
 
   ipcMain.handle('adblock:state', () => ({
     enabled: adblockState.enabled,
@@ -3399,6 +3502,7 @@ async function runAudit() {
   fs.mkdirSync(auditDir, { recursive: true });
   const originalOut = settings.outputDir;
   settings.outputDir = auditDir;
+  const savedBrowseHistory = readBrowseHistory().map((entry) => ({ ...entry }));
 
   attachSniffer();
   createWindow();
@@ -3472,7 +3576,7 @@ async function runAudit() {
     add('ui.title-version', String(title).includes(app.getVersion()), { title });
 
     const apiKeys = await ui('Object.keys(window.blobVideo || {})');
-    const need = ['getStreams', 'getFormats', 'download', 'cancelDownload', 'pauseDownload', 'resumeDownload', 'activeDownloads', 'history', 'getSettings', 'playerToken', 'getUpdateState', 'checkForUpdates', 'downloadUpdate', 'onStreamFound', 'onDownloadEvent', 'onAdblockStats', 'allowNavigation', 'onProtectionBlocked', 'siteKey', 'onGuideToggle', 'onUpdateState'];
+    const need = ['getStreams', 'getFormats', 'download', 'cancelDownload', 'pauseDownload', 'resumeDownload', 'activeDownloads', 'history', 'pageHistory', 'addPageHistory', 'removePageHistory', 'clearPageHistory', 'getSettings', 'playerToken', 'getUpdateState', 'checkForUpdates', 'downloadUpdate', 'onStreamFound', 'onDownloadEvent', 'onAdblockStats', 'allowNavigation', 'onProtectionBlocked', 'siteKey', 'onGuideToggle', 'onHistoryToggle', 'onUpdateState'];
     add('ui.preload-api', need.every((k) => apiKeys.includes(k)), { count: apiKeys.length });
     const cleanControls = await ui(`Boolean(document.querySelector('#auto-clean')
       && document.querySelector('#auto-clean-exceptions')
@@ -4510,10 +4614,212 @@ async function runAudit() {
     add('settings.persist', persisted);
     add('protection.settings-persist', persistedProtection.auto === true
       && persistedProtection.excluded === true && persistedProtection.blocked === true, persistedProtection);
+
+    /* ---------- 9) Browsing history ---------- */
+    let browseHistoryServer = null;
+    try {
+      const http = require('node:http');
+      const titleA = `History audit page A ${auditStamp}`;
+      const titleB = `History audit page B ${auditStamp}`;
+      let historyPort = 0;
+      browseHistoryServer = http.createServer((req, res) => {
+        const reqUrl = new URL(req.url, 'http://127.0.0.1');
+        const title = reqUrl.pathname === '/history-a' ? titleA : (reqUrl.pathname === '/history-b' ? titleB : '');
+        if (!title) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body><h1>${title}</h1></body></html>`);
+      });
+      historyPort = await new Promise((resolve) => {
+        browseHistoryServer.listen(0, '127.0.0.1', () => resolve(browseHistoryServer.address().port));
+      });
+      const historyA = `http://127.0.0.1:${historyPort}/history-a`;
+      const historyB = `http://127.0.0.1:${historyPort}/history-b`;
+
+      await view(historyA);
+      await sleep(1300);
+      await view(historyB);
+      await sleep(1300);
+      let historyList = readBrowseHistory();
+      const entryA = historyList.find((entry) => entry.url === historyA);
+      const entryB = historyList.find((entry) => entry.url === historyB);
+      add('browsing.record', Boolean(entryA && entryB
+        && entryA.title === titleA && entryB.title === titleB), {
+        foundA: Boolean(entryA),
+        foundB: Boolean(entryB),
+        titleA: entryA && entryA.title,
+        titleB: entryB && entryB.title,
+      });
+
+      let historyFileRows = [];
+      try { historyFileRows = JSON.parse(fs.readFileSync(browseHistoryFile(), 'utf8')); } catch { /* ignore */ }
+      add('browsing.persist', historyFileRows.some((entry) => entry.url === historyA)
+        && historyFileRows.some((entry) => entry.url === historyB), {
+        file: path.basename(browseHistoryFile()),
+        count: historyFileRows.length,
+      });
+
+      await view(historyA);
+      await sleep(1300);
+      historyList = readBrowseHistory();
+      add('browsing.dedupe', historyList.filter((entry) => entry.url === historyA).length === 1
+        && historyList[0] && historyList[0].url === historyA, {
+        count: historyList.filter((entry) => entry.url === historyA).length,
+        first: historyList[0] && historyList[0].url,
+      });
+
+      await ui("document.getElementById('btn-browse-history').click(); true");
+      await sleep(500);
+      const historyDialog = await ui(`(() => {
+        const modal = document.getElementById('browse-history-modal');
+        return {
+          open: Boolean(modal && !modal.classList.contains('hidden')),
+          rows: [...document.querySelectorAll('#bh-list .bh-row')].map((row) => ({
+            title: row.querySelector('.bh-title') ? row.querySelector('.bh-title').textContent : '',
+            hasRemove: Boolean(row.querySelector('.bh-remove')),
+          })),
+          hasPast: !document.getElementById('bh-search').disabled,
+        };
+      })()`);
+      add('browsing.dialog', historyDialog.open && historyDialog.hasPast
+        && historyDialog.rows.some((row) => row.title === titleA)
+        && historyDialog.rows.some((row) => row.title === titleB)
+        && historyDialog.rows.every((row) => row.hasRemove),
+      { open: historyDialog.open, rows: historyDialog.rows.length });
+
+      await ui(`(() => {
+        const input = document.getElementById('bh-search');
+        input.value = ${JSON.stringify(titleA)};
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`);
+      await sleep(200);
+      const searchOne = await ui(`(() => ({
+        rows: [...document.querySelectorAll('#bh-list .bh-row')].map((row) => row.querySelector('.bh-title').textContent),
+        empty: Boolean(document.querySelector('#bh-list .bh-empty')),
+      }))()`);
+      await ui(`(() => {
+        const input = document.getElementById('bh-search');
+        input.value = ${JSON.stringify(`no-history-${auditStamp}`)};
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`);
+      await sleep(200);
+      const searchNone = await ui(`(() => ({
+        rows: document.querySelectorAll('#bh-list .bh-row').length,
+        empty: Boolean(document.querySelector('#bh-list .bh-empty')),
+      }))()`);
+      add('browsing.search', searchOne.rows.length === 1 && searchOne.rows[0] === titleA
+        && !searchOne.empty && searchNone.rows === 0 && searchNone.empty === true, {
+        match: searchOne.rows.length,
+        noMatch: searchNone.rows,
+        emptyShown: searchNone.empty,
+      });
+
+      await ui(`(() => {
+        const input = document.getElementById('bh-search');
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`);
+      await sleep(150);
+      const openEntry = await ui(`(() => {
+        const row = [...document.querySelectorAll('#bh-list .bh-row')]
+          .find((node) => node.querySelector('.bh-title') && node.querySelector('.bh-title').textContent === ${JSON.stringify(titleA)});
+        if (!row) return false;
+        row.querySelector('.bh-open').click();
+        return true;
+      })()`);
+      await sleep(1500);
+      const afterOpen = await ui("document.getElementById('view').getURL()");
+      const closedAfterOpen = await ui("document.getElementById('browse-history-modal').classList.contains('hidden')");
+      add('browsing.open', openEntry && afterOpen === historyA && closedAfterOpen === true, {
+        clicked: openEntry,
+        url: afterOpen,
+        closed: closedAfterOpen,
+      });
+
+      mainWindow.focus();
+      try { mainWindow.webContents.focus(); } catch { /* ignore */ }
+      await sleep(200);
+      mainWindow.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'H', modifiers: ['control'] });
+      mainWindow.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'H', modifiers: ['control'] });
+      await sleep(450);
+      const shortcutOpened = await ui("!document.getElementById('browse-history-modal').classList.contains('hidden')");
+      add('browsing.shortcut', shortcutOpened === true, { opened: shortcutOpened });
+      await ui("document.getElementById('bh-done').click(); true");
+      await sleep(200);
+
+      const guest = guestWc();
+      if (guest) {
+        mainWindow.focus();
+        guest.focus();
+        await sleep(150);
+        guest.sendInputEvent({ type: 'keyDown', keyCode: 'H', modifiers: ['control'] });
+        guest.sendInputEvent({ type: 'keyUp', keyCode: 'H', modifiers: ['control'] });
+        await sleep(450);
+      }
+      const pageShortcutOpened = await ui("!document.getElementById('browse-history-modal').classList.contains('hidden')");
+      add('browsing.shortcut-page', Boolean(guest) && pageShortcutOpened === true, { opened: pageShortcutOpened });
+      await ui("document.getElementById('bh-done').click(); true");
+      await sleep(200);
+
+      await ui("document.getElementById('btn-browse-history').click(); true");
+      await sleep(500);
+      const removeEntry = await ui(`(() => {
+        const row = [...document.querySelectorAll('#bh-list .bh-row')]
+          .find((node) => node.querySelector('.bh-title') && node.querySelector('.bh-title').textContent === ${JSON.stringify(titleB)});
+        if (!row) return false;
+        row.querySelector('.bh-remove').click();
+        return true;
+      })()`);
+      await sleep(500);
+      const afterRemove = await ui(`window.blobVideo.pageHistory().then((list) => JSON.stringify({
+        hasB: list.some((entry) => entry.url === ${JSON.stringify(historyB)}),
+        rows: [...document.querySelectorAll('#bh-list .bh-row')].map((row) => row.querySelector('.bh-title').textContent),
+      }))`);
+      const removeProbe = JSON.parse(afterRemove);
+      add('browsing.remove', removeEntry && !removeProbe.hasB
+        && !removeProbe.rows.some((title) => title === titleB), { clicked: removeEntry, ...removeProbe });
+
+      const clearProbe = await ui(`(async () => {
+        const original = window.confirm;
+        window.confirm = () => true;
+        try {
+          document.getElementById('bh-clear').click();
+          await new Promise((resolve) => setTimeout(resolve, 600));
+        } finally {
+          window.confirm = original;
+        }
+        const total = await window.blobVideo.pageHistory();
+        return {
+          rows: document.querySelectorAll('#bh-list .bh-row').length,
+          empty: Boolean(document.querySelector('#bh-list .bh-empty')),
+          total: Array.isArray(total) ? total.length : -1,
+        };
+      })()`);
+      add('browsing.clear', clearProbe.rows === 0 && clearProbe.empty === true
+        && clearProbe.total === 0, clearProbe);
+    } catch (e) {
+      add('browsing.error', false, { error: String((e && e.message) || e) });
+    } finally {
+      try { if (browseHistoryServer && browseHistoryServer.closeAllConnections) browseHistoryServer.closeAllConnections(); } catch { /* ignore */ }
+      try { if (browseHistoryServer) browseHistoryServer.close(); } catch { /* ignore */ }
+    }
   } catch (e) {
     add('audit.crash', false, { error: String((e && e.stack) || e) });
   } finally {
     try { fs.rmSync(auditDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    try {
+      await view('file://' + path.join(UI_DIR, 'start.html'));
+      await sleep(900);
+    } catch { /* ignore */ }
+    try {
+      writeBrowseHistory(savedBrowseHistory.map((entry) => ({ ...entry })));
+    } catch { /* ignore */ }
   }
 
   const failed = results.filter((r) => !r.ok);

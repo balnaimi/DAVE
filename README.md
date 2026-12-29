@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.6.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.7.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -30,10 +30,10 @@ clean built-in player without site scripts or overlays, and saves the media you 
 The player remembers where you stopped and supports subtitles; downloads can be paused and resumed,
 including after a restart.
 While a video is present it also blocks page pop-ups and off-site page redirects. It includes a recorder
-for audio that a page plays through an in-browser media pipeline, an ad blocker, bookmarks, download
-history, and a built-in user guide. The only automatic network request is a GitHub release check, which
+for audio that a page plays through an in-browser media pipeline, an ad blocker, bookmarks, browsing and
+download history, and a built-in user guide. The only automatic network request is a GitHub release check, which
 can be turned off in Settings → Updates; it sends no account or usage data. Your media, settings,
-cookies, bookmarks, history, download state, and watch positions stay on your computer: there is no
+cookies, bookmarks, browsing history, download state, and watch positions stay on your computer: there is no
 account, no telemetry, and no cloud service.
 
 > **DAVE is intended for personal use and learning.** Use it only with media you own or are otherwise
@@ -50,6 +50,7 @@ account, no telemetry, and no cloud service.
 | **Clean player** | Plays HLS and direct media with a minimal player, no site scripts, no overlays, and remembers your place per video. |
 | **Subtitles** | Lists subtitle tracks found in the stream or page, and loads local `.srt` / `.vtt` files. |
 | **Clean viewing** | The watch action is primary, a ready notice opens the best video in one click, and Settings can open detected videos automatically with per-site exceptions. |
+| **Browsing history** | Every page you visit is saved locally in a searchable history, opened from the toolbar or with `Ctrl+H`. |
 | **Downloads** | Merges audio and video, supports pause/resume, persists unfinished jobs across restarts, retries network failures, and saves sequential file names. |
 | **Updates** | Checks GitHub for a newer release at startup, offers a verified AppImage download, and can be turned off in Settings. |
 | **Recorder** | Captures audio that a page plays in real time, including streams decrypted by the page. |
@@ -126,13 +127,15 @@ Pinned runtime components (latest stable at release time):
    and **Resume** in the Downloads list; unfinished downloads return after a restart.
 4. To save protected/encrypted audio, play the track and use **Record**; use **Split** to store separate
    tracks, and choose **Format** (MP3 for players that require it).
-5. Switch the interface language at any time with the **EN/AR** button in the toolbar.
+5. Press **Ctrl+H** or the clock button to open browsing history, search for a page, and click to return
+   to it.
+6. Switch the interface language at any time with the **EN/AR** button in the toolbar.
 
 ### User guide
 
 Open the built-in guide with the **?** button in the toolbar, the button in the empty sidebar, or **F1**.
-It covers quick start, clean viewing, protection, downloads, recording, bookmarks, player shortcuts and
-troubleshooting.
+It covers quick start, clean viewing, protection, browsing history, downloads, recording, bookmarks,
+player shortcuts and troubleshooting.
 
 <p align="center">
   <img src="docs/assets/guide.png" width="900" alt="DAVE in-app user guide" />
@@ -155,9 +158,19 @@ troubleshooting.
 - When you reopen the same video, the clean player offers **Resume** or **Start over**. The saved
   position is cleared when the video ends.
 
+### Browsing history
+
+<img src="docs/assets/history.png" width="900" alt="DAVE browsing history window with search, page entries and clear controls" />
+
+- Standard web pages you open are recorded automatically. Entries are de-duplicated by address and show
+  the page title, address, and last-visit time. DAVE's own start page and clean player are not recorded.
+- Open history with the clock button in the toolbar or **Ctrl+H**. Search titles and addresses, click an
+  entry to open it, remove single entries, or clear the whole list.
+- Browsing history is stored only in your DAVE profile. It is not sent anywhere.
+
 ### Keyboard shortcuts
 
-`Ctrl+L` address bar · `Ctrl+R` reload · `Ctrl+Shift+R` hard reload · `Ctrl+D` bookmark ·
+`Ctrl+L` address bar · `Ctrl+R` reload · `Ctrl+Shift+R` hard reload · `Ctrl+D` bookmark · `Ctrl+H` browsing history ·
 `Ctrl+Shift+Delete` clear cache · `F1` user guide · `Esc` close dialogs.
 
 ## Languages

@@ -82,9 +82,9 @@ npm ci
 blocking, playback guard rules, the clean-watch label/controls, the in-app guide and its translations, the player
 (HLS/direct/error), download pause/resume/persistence and automatic retry, HLS quality-variant dedupe,
 clean-player fullscreen, subtitle discovery and local subtitle loading, resume playback positions,
-update checking and verified update downloads, browser user-agent stability, proxy security, cookies,
-downloads UI, recording + split, history, settings persistence, and language switching (including the
-toolbar button).
+update checking and verified update downloads, browser user-agent stability, browsing history
+recording/search/removal, proxy security, cookies, downloads UI, recording + split, download history,
+settings persistence, and language switching (including the toolbar button).
 
 Update checks use GitHub's latest-release API. Set `DAVE_UPDATE_FEED` to a local URL to test against a
 mock release feed. Update files are written to the configured DAVE download folder, verified against the
@@ -117,6 +117,19 @@ player menu lists detected tracks, including captions, and can load a local
 `.srt` or `.vtt` file without copying it into the profile. The decoder handles
 UTF-8/UTF-16 and falls back to Windows-1256, and SRT cues are converted to
 WebVTT in the player.
+
+## Browsing history
+
+The renderer reports the current page through `browsing:history-add` after
+navigation with a short debounce. Entries are stored in `browsing-history.json`
+in the profile, de-duplicated by URL, capped at 1000, and sorted by most recent
+visit. The History window uses `browsing:history`, `browsing:history-remove`, and
+`browsing:history-clear`. Ctrl+H is handled by the main-process
+`before-input-event` hook and delivered as `history:toggle`, so it works from
+the main window and the embedded page.
+
+The audit snapshots the existing history, runs its browsing-history checks, and
+restores the snapshot before exit so test pages do not remain in the list.
 
 ## Browser identity
 

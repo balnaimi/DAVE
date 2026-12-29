@@ -4,6 +4,24 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.7.0] — 2026-12-29
+
+### Features
+- Added persistent browsing history. Every standard web page you open is saved locally with its title
+  and last-visit time. Entries are de-duplicated by address and limited to 1,000; DAVE's start page and
+  clean player are not recorded.
+- Added a History button in the toolbar and a **Ctrl+H** shortcut. The browsing history window lists
+  pages newest-first, filters by title or address as you type, opens any entry, removes individual
+  entries, and clears the whole list after confirmation.
+- The browser history is stored in `browsing-history.json` in the local DAVE profile and is never
+  uploaded. The history window and the new guide section are available in English and Arabic.
+- Updated the user guide, README and website to describe browsing history.
+- The audit suite now covers history recording, persistence, de-duplication, the history window,
+  search, opening an entry, removal, clearing, and the shortcut from both the main window and the
+  embedded page.
+
+---
+
 ## [5.6.0] — 2026-12-29
 
 ### Features
