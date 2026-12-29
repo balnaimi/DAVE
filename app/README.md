@@ -80,13 +80,43 @@ npm ci
 
 `--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, pop-up
 blocking, playback guard rules, the clean-watch label/controls, the in-app guide and its translations, the player
-(HLS/direct/error), HLS quality-variant dedupe, clean-player fullscreen, update checking and verified
-update downloads, browser user-agent stability, proxy security, cookies, downloads UI, recording + split,
-history, settings persistence, and language switching (including the toolbar button).
+(HLS/direct/error), download pause/resume/persistence and automatic retry, HLS quality-variant dedupe,
+clean-player fullscreen, subtitle discovery and local subtitle loading, resume playback positions,
+update checking and verified update downloads, browser user-agent stability, proxy security, cookies,
+downloads UI, recording + split, history, settings persistence, and language switching (including the
+toolbar button).
 
 Update checks use GitHub's latest-release API. Set `DAVE_UPDATE_FEED` to a local URL to test against a
 mock release feed. Update files are written to the configured DAVE download folder, verified against the
 asset's SHA-256 digest, and marked executable.
+
+## Downloads
+
+Each download runs through yt-dlp inside a `.bvtmp-<id>` folder in the output
+folder. Pausing stops the process and keeps that folder; resuming and automatic
+retries restart yt-dlp on the same folder so partial files are reused (with
+HTTP Range requests when the server supports them). Unfinished jobs are stored
+in `download-jobs.json` in the profile. Closing DAVE marks running jobs as
+paused, and the Downloads panel restores them on the next launch. Cancel removes
+the working folder. The `download.*` audit checks cover pause, resume,
+persistence, automatic retry, and resume integrity.
+
+## Clean-player state and subtitles
+
+The player talks to the main process through the `bvmedia://` scheme. `meta`
+returns the saved position and subtitles collected for the page; `position`
+saves or clears the position for a page/title key. Positions live in
+`positions.json` in the profile. The player asks for a saved position before
+autoplay, keeps the video paused, and offers Resume or Start over. It reports
+the position every five seconds and on pause, and clears it when the video
+ends.
+
+Subtitles come from HLS manifests (handled by hls.js), `.vtt`/`.srt` requests
+made by the page, and subtitle formats returned by yt-dlp page extraction. The
+player menu lists detected tracks, including captions, and can load a local
+`.srt` or `.vtt` file without copying it into the profile. The decoder handles
+UTF-8/UTF-16 and falls back to Windows-1256, and SRT cues are converted to
+WebVTT in the player.
 
 ## Browser identity
 

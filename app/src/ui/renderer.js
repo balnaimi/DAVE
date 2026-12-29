@@ -554,6 +554,7 @@ function openPlayer(stream) {
   url.searchParams.set('src', stream.url);
   url.searchParams.set('type', stream.kind);
   url.searchParams.set('ref', stream.frameUrl || stream.pageUrl || view.getURL() || '');
+  url.searchParams.set('page', stream.pageUrl || view.getURL() || '');
   url.searchParams.set('title', stream.pageTitle || (() => { try { return view.getTitle() || ''; } catch { return ''; } })());
   url.searchParams.set('t', playerToken);
   api.allowNavigation();
@@ -1546,7 +1547,7 @@ function ensurePanel() {
   downloadsPanel.classList.remove('hidden');
 }
 
-function makeRow(id, title) {
+function makeRow(id, title, append = false) {
   const row = document.createElement('div');
   row.className = 'dl-item';
   row.dataset.id = id;
@@ -1562,98 +1563,139 @@ function makeRow(id, title) {
   const act = document.createElement('div');
   act.className = 'dl-act';
 
-  const cancel = document.createElement('button');
-  cancel.className = 'ghost-btn';
-  cancel.textContent = t('dl.cancel');
-
-  act.appendChild(cancel);
-
   const track = document.createElement('div');
   track.className = 'track';
   const fill = document.createElement('i');
   track.appendChild(fill);
 
   row.append(name, act, meta, track);
-  dlList.prepend(row);
+  if (append) dlList.appendChild(row);
+  else dlList.prepend(row);
 
-  cancel.addEventListener('click', async () => {
-    cancel.disabled = true;
-    await api.cancelDownload(id);
-  });
-
-  return { row, name, meta, fill, cancel, act };
+  return { row, name, meta, fill, act, actionsKey: '', status: '', path: '' };
 }
 
-api.onDownloadEvent((ev) => {
+function setDownloadActions(item, key, actions) {
+  if (item.actionsKey === key) return;
+  item.actionsKey = key;
+  item.act.textContent = '';
+  for (const action of actions) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = action.className || 'ghost-btn';
+    btn.textContent = action.label;
+    if (action.title) btn.title = action.title;
+    btn.addEventListener('click', () => {
+      try {
+        const result = action.onClick();
+        if (result && typeof result.catch === 'function') result.catch(() => {});
+      } catch { /* ignore */ }
+    });
+    item.act.appendChild(btn);
+  }
+}
+
+function downloadActions(id, item) {
+  const pause = { label: t('dl.pause'), onClick: () => api.pauseDownload(id) };
+  const cancel = { label: t('dl.cancel'), onClick: () => api.cancelDownload(id) };
+  const resume = { label: t('dl.resume'), className: 'btn primary', onClick: () => api.resumeDownload(id) };
+  const retry = { label: t('dl.retry'), className: 'btn primary', onClick: () => api.resumeDownload(id) };
+  const open = { label: t('common.openFolder'), className: 'btn primary', onClick: () => api.openFolder(item.path || null) };
+
+  if (['starting', 'resuming', 'downloading', 'merging'].includes(item.status)) return ['active', [pause, cancel]];
+  if (item.status === 'pausing') return ['pausing', [cancel]];
+  if (item.status === 'paused') return ['paused', [resume, cancel]];
+  if (item.status === 'retrying') return ['retrying', [pause, cancel]];
+  if (item.status === 'error') return ['error', [retry, cancel]];
+  if (item.status === 'done') return ['done', [open]];
+  return ['none', []];
+}
+
+function applyDownloadEvent(ev, initial = false) {
   const { id, status } = ev;
   let item = dlRows.get(id);
 
-  if (status === 'starting') {
-    if (!item) {
-      item = makeRow(id, ev.title || t('dl.video'));
-      dlRows.set(id, item);
-      ensurePanel();
-    }
-    return;
-  }
-
   if (!item) {
-    item = makeRow(id, ev.title || t('dl.video'));
+    const title = ev.filename || (initial ? ev.displayName : '') || ev.title || t('dl.video');
+    item = makeRow(id, title, initial);
     dlRows.set(id, item);
     ensurePanel();
   }
 
-  if (status === 'downloading') {
+  item.status = status;
+  item.path = ev.path || item.path;
+  item.last = ev;
+  const pct = Math.max(0, Math.min(100, Number(ev.percent) || 0));
+  item.row.classList.toggle('done', status === 'done');
+  item.row.classList.toggle('error', status === 'error');
+  item.meta.title = '';
+
+  if (status === 'starting') {
+    item.meta.textContent = t('dl.preparing');
+    item.fill.style.width = `${pct}%`;
+    if (ev.title) item.name.textContent = ev.title;
+  } else if (status === 'resuming') {
+    item.meta.textContent = t('dl.resuming');
+    item.fill.style.width = `${pct}%`;
+    if (ev.title) item.name.textContent = ev.title;
+  } else if (status === 'downloading') {
     if (ev.filename) item.name.textContent = ev.filename;
-    const pct = Math.max(0, Math.min(100, ev.percent || 0));
     item.fill.style.width = `${pct}%`;
     const bits = [`${pct.toFixed(1)}%`];
     if (ev.speed) bits.push(ev.speed);
     if (ev.eta && ev.eta !== 'Unknown') bits.push(t('dl.remaining', { eta: ev.eta }));
     if (ev.total) bits.push(`${formatBytes(ev.downloaded)} / ${formatBytes(ev.total)}`);
     item.meta.textContent = bits.join(' · ');
-    return;
-  }
-
-  if (status === 'merging') {
+  } else if (status === 'merging') {
     item.meta.textContent = t('dl.merging');
     item.fill.style.width = '99%';
-    return;
-  }
-
-  if (status === 'done') {
-    item.row.classList.add('done');
+  } else if (status === 'pausing') {
+    item.meta.textContent = t('dl.pausing');
+  } else if (status === 'paused') {
+    item.fill.style.width = `${pct}%`;
+    item.meta.textContent = pct > 0
+      ? t('dl.pausedAt', { percent: String(Math.round(pct)) })
+      : t('dl.paused');
+  } else if (status === 'retrying') {
+    item.meta.textContent = t('dl.retrying', {
+      attempt: String(ev.attempt || 1),
+      max: String(ev.max || 2),
+    });
+    if (ev.message) item.meta.title = ev.message;
+    item.fill.style.width = `${pct}%`;
+  } else if (status === 'done') {
     item.fill.style.width = '100%';
     item.name.textContent = ev.filename || item.name.textContent;
     item.meta.textContent = t('dl.complete');
-    item.cancel.remove();
-    const open = document.createElement('button');
-    open.className = 'btn primary';
-    open.textContent = t('common.openFolder');
-    open.addEventListener('click', () => api.openFolder(ev.path));
-    item.act.appendChild(open);
-    toast(t('dl.completeToast'), 'ok');
-    return;
-  }
-
-  if (status === 'cancelled') {
+    if (!initial) toast(t('dl.completeToast'), 'ok');
+  } else if (status === 'cancelled') {
     item.meta.textContent = t('dl.cancelled');
     item.fill.style.width = '0%';
-    item.cancel.remove();
-    setTimeout(() => item.row.remove(), 2500);
-    return;
-  }
-
-  if (status === 'error') {
-    item.row.classList.add('error');
+    setTimeout(() => {
+      item.row.remove();
+      dlRows.delete(id);
+    }, 2500);
+  } else if (status === 'error') {
     item.meta.textContent = ev.message || t('dl.failed');
     item.meta.title = ev.message || '';
-    item.cancel.remove();
-    toast(t('card.downloadFailedHint'), 'err');
+    if (!initial) toast(t('card.downloadFailedHint'), 'err');
   }
+
+  const [key, actions] = downloadActions(id, item);
+  setDownloadActions(item, key, actions);
+}
+
+api.onDownloadEvent((ev) => {
+  applyDownloadEvent(ev, false);
 });
 
-
+window.addEventListener('dave:language', () => {
+  for (const item of dlRows.values()) {
+    if (!item.last) continue;
+    item.actionsKey = '';
+    applyDownloadEvent(item.last, true);
+  }
+});
 
 /* ------------------------------- Maintenance ------------------------------- */
 
@@ -2179,6 +2221,10 @@ if (updateAutoCheckbox) updateAutoCheckbox.addEventListener('change', async () =
   try {
     const list = await api.getStreams();
     list.forEach(addStream);
+  } catch { /* ignore */ }
+  try {
+    const jobs = await api.activeDownloads();
+    if (Array.isArray(jobs)) jobs.forEach((job) => applyDownloadEvent(job, true));
   } catch { /* ignore */ }
   await initUpdateUi();
   updateCounters();

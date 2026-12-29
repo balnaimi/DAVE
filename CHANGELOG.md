@@ -4,6 +4,26 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.6.0] — 2026-12-29
+
+### Features
+- Downloads can be paused and resumed, including after closing and reopening DAVE. A paused
+  download keeps its partial data and shows Resume and Cancel; a stopped or failed job keeps its
+  progress for the next attempt.
+- Network failures are retried automatically (up to two times) with a visible retry state. If the
+  job still fails, the row offers Retry; Cancel removes the partial file.
+- The clean player remembers where you stopped for each page/video and asks whether to continue
+  when you reopen it. Choose Resume or Start over; finished videos clear the saved position.
+- The clean player has a Subtitles menu. It lists tracks found in an HLS stream, subtitle files
+  requested by the page, and subtitle formats reported by page extraction; it also loads local
+  `.srt` and `.vtt` files. Subtitles can be turned off, and caption tracks are labelled.
+- Subtitle decoding accepts UTF-8 and UTF-16 with a Windows-1256 fallback, and SRT cues are
+  converted to WebVTT in the player.
+- Updated the user guide, README and website to describe the new download, resume and subtitle
+  features.
+
+---
+
 ## [5.5.1] — 2026-12-29
 
 ### Fixes

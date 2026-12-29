@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.5.1-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.6.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -27,12 +27,14 @@ media you are authorized to access.
 
 DAVE is a personal browser for Linux. It looks for media links while you browse, lets you play them in a
 clean built-in player without site scripts or overlays, and saves the media you are allowed to keep.
+The player remembers where you stopped and supports subtitles; downloads can be paused and resumed,
+including after a restart.
 While a video is present it also blocks page pop-ups and off-site page redirects. It includes a recorder
 for audio that a page plays through an in-browser media pipeline, an ad blocker, bookmarks, download
 history, and a built-in user guide. The only automatic network request is a GitHub release check, which
 can be turned off in Settings → Updates; it sends no account or usage data. Your media, settings,
-cookies, bookmarks, and history stay on your computer: there is no account, no telemetry, and no cloud
-service.
+cookies, bookmarks, history, download state, and watch positions stay on your computer: there is no
+account, no telemetry, and no cloud service.
 
 > **DAVE is intended for personal use and learning.** Use it only with media you own or are otherwise
 > permitted to save. Respect copyright, the terms of the sites you use, and applicable law. The project
@@ -45,15 +47,16 @@ service.
 | **Media capture** | Detects media requests (HLS, DASH, direct files) while you browse. |
 | **Page extraction** | When a video is only delivered to the browser, extracts its formats into one **VIDEO** card with Play and Download. |
 | **Embedded players** | Media inside embedded frames is labelled with the player/server host; repeated HLS entries are collapsed. |
-| **Clean player** | Plays HLS and direct media with a minimal player, no site scripts, no overlays. |
+| **Clean player** | Plays HLS and direct media with a minimal player, no site scripts, no overlays, and remembers your place per video. |
+| **Subtitles** | Lists subtitle tracks found in the stream or page, and loads local `.srt` / `.vtt` files. |
 | **Clean viewing** | The watch action is primary, a ready notice opens the best video in one click, and Settings can open detected videos automatically with per-site exceptions. |
-| **Downloads** | Merges audio and video, shows progress and history, and saves sequential file names. |
+| **Downloads** | Merges audio and video, supports pause/resume, persists unfinished jobs across restarts, retries network failures, and saves sequential file names. |
 | **Updates** | Checks GitHub for a newer release at startup, offers a verified AppImage download, and can be turned off in Settings. |
 | **Recorder** | Captures audio that a page plays in real time, including streams decrypted by the page. |
 | **Formats** | Save recordings as WebM/Opus, MP3 (320 kbps), M4A (AAC 256 kbps), or WAV. |
 | **Track splitting** | Optional approximate split when a playlist moves to the next item. |
 | **Ad blocking** | Bundled filter lists plus a playback guard for pop-ups and off-site redirects. Media and verification challenges are never blocked. |
-| **Privacy** | Everything is local: settings, bookmarks, cookies, and history stay in your profile. |
+| **Privacy** | Everything is local: settings, bookmarks, cookies, history, download state, and watch positions stay in your profile. |
 | **Two languages** | English is the default. Switch to Arabic with one toolbar button; the in-app guide is bilingual. |
 | **User guide** | Built in English and Arabic, opened from the toolbar help button, the empty sidebar, or F1. |
 | **Desktop only** | Linux x86_64 (Electron). No mobile app, no web app, fixed desktop layout. |
@@ -119,7 +122,8 @@ Pinned runtime components (latest stable at release time):
 2. Use **Watch clean** on the video card (or in the ready notice) to watch in the clean player. Nothing
    is downloaded.
 3. To save a copy, open the **Links** panel, choose a quality, and press **Download**. If the page exposes
-   no direct link, a **VIDEO** card with the extracted qualities appears automatically.
+   no direct link, a **VIDEO** card with the extracted qualities appears automatically. Use **Pause**
+   and **Resume** in the Downloads list; unfinished downloads return after a restart.
 4. To save protected/encrypted audio, play the track and use **Record**; use **Split** to store separate
    tracks, and choose **Format** (MP3 for players that require it).
 5. Switch the interface language at any time with the **EN/AR** button in the toolbar.
@@ -146,6 +150,10 @@ troubleshooting.
 - The toolbar protection counter combines banner/tracker blocks with blocked pop-ups and redirects. The
   **Clear blocked sites** button in Settings clears hosts remembered from repeated pop-up attempts or
   playback redirects.
+- The **Subtitles** button in the clean player lists tracks found in the stream or on the page and can
+  load a local `.srt` or `.vtt` file. The menu can also turn subtitles off.
+- When you reopen the same video, the clean player offers **Resume** or **Start over**. The saved
+  position is cleared when the video ends.
 
 ### Keyboard shortcuts
 

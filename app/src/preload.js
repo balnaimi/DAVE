@@ -47,6 +47,8 @@ contextBridge.exposeInMainWorld('blobVideo', {
   // Downloads
   download: (opts) => ipcRenderer.invoke('download:start', opts),
   cancelDownload: (id) => ipcRenderer.invoke('download:cancel', id),
+  pauseDownload: (id) => ipcRenderer.invoke('download:pause', id),
+  resumeDownload: (id) => ipcRenderer.invoke('download:resume', id),
   activeDownloads: () => ipcRenderer.invoke('downloads:active'),
   history: () => ipcRenderer.invoke('downloads:history'),
   clearHistory: () => ipcRenderer.invoke('downloads:clear-history'),

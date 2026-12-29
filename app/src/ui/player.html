@@ -22,6 +22,29 @@
     .btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
     #title { flex: 1; min-width: 0; font-size: 13px; color: #c8d6e8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     #badge { font-size: 10.5px; color: #7ee2b8; background: rgba(52, 211, 153, .12); border: 1px solid rgba(52, 211, 153, .3); border-radius: 20px; padding: 2px 9px; white-space: nowrap; }
+    #subs-btn.on { border-color: rgba(76, 141, 255, .75); color: #dce9ff; box-shadow: inset 0 0 0 1px rgba(76, 141, 255, .25); }
+    .subs-menu { position: absolute; top: calc(var(--bar) + 8px); inset-inline-end: 14px; width: min(300px, calc(100% - 28px)); max-height: min(440px, calc(100% - 80px)); overflow-y: auto; background: rgba(9, 14, 22, .98); border: 1px solid #22344a; border-radius: 14px; padding: 8px; box-shadow: 0 18px 48px rgba(0, 0, 0, .45); z-index: 7; }
+    .subs-menu.hidden { display: none; }
+    .subs-title { padding: 6px 9px 4px; font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; color: #7d90a9; }
+    .subs-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: start; background: transparent; border: 0; color: #dbe6f4; border-radius: 9px; padding: 8px 9px; font: inherit; font-size: 12.5px; cursor: pointer; }
+    .subs-item:hover { background: #162231; }
+    .subs-item[aria-checked="true"] { background: rgba(76, 141, 255, .15); color: #fff; }
+    .subs-item .tick { width: 12px; flex: 0 0 auto; color: #7db0ff; }
+    .subs-item .subs-kind { margin-inline-start: auto; font-size: 10.5px; color: #7d90a9; white-space: nowrap; }
+    .subs-empty { padding: 8px 9px; font-size: 12px; line-height: 1.7; color: #7d90a9; }
+    .subs-sep { height: 1px; margin: 6px 4px; background: #1a2838; }
+    .subs-file-row { padding: 2px 4px 0; }
+    .subs-action { width: 100%; text-align: start; background: #132033; border: 1px solid #22344a; color: #dbe6f4; border-radius: 9px; padding: 8px 9px; font: inherit; font-size: 12.5px; cursor: pointer; }
+    .subs-action:hover { background: #1a2b42; }
+    .subs-note { padding: 7px 9px 1px; font-size: 11px; line-height: 1.6; color: #8fa3bd; }
+    .subs-note:empty { display: none; }
+    #resume { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 9px; max-width: calc(100% - 28px); padding: 10px 12px; background: rgba(9, 14, 22, .95); border: 1px solid #22344a; border-radius: 14px; box-shadow: 0 14px 36px rgba(0, 0, 0, .4); }
+    #resume.hidden { display: none; }
+    .resume-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-inline-end: 3px; }
+    .resume-copy strong { font-size: 13px; white-space: nowrap; }
+    #resume-note { font-size: 11.5px; color: #8fa3bd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #resume .btn { white-space: nowrap; }
+    video::cue { font-family: 'IBM Plex Sans Arabic', system-ui, sans-serif; background: rgba(0, 0, 0, .65); text-shadow: 0 1px 2px #000; }
     #video-wrap { flex: 1; min-height: 0; display: grid; place-items: center; background: #000; position: relative; }
     video { width: 100%; height: 100%; background: #000; outline: none; object-fit: contain; }
     #hint { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); font-size: 11.5px; color: #6d7f97; background: rgba(8, 12, 18, .75); border: 1px solid #1b2635; border-radius: 20px; padding: 5px 14px; transition: opacity .3s; pointer-events: none; white-space: nowrap; max-width: 900px; overflow: hidden; text-overflow: ellipsis; }
@@ -45,12 +68,31 @@
     <header id="bar">
       <button id="back" class="btn" type="button"><svg viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></svg><span data-i18n="player.back">Back</span></button>
       <div id="title" data-i18n="player.title">Clean view</div>
+      <button id="subs-btn" class="btn" type="button" aria-haspopup="menu" aria-expanded="false"><span data-i18n="player.subtitles">Subtitles</span></button>
       <span id="badge" data-i18n="player.badge">No ads · No site scripts</span>
     </header>
 
+    <div id="subs-menu" class="subs-menu hidden" role="menu">
+      <div id="subs-list"></div>
+      <div class="subs-sep"></div>
+      <div class="subs-file-row">
+        <button id="subs-load" class="subs-action" type="button" data-i18n="player.loadSubtitle">Load subtitle file…</button>
+        <input id="subs-file" type="file" accept=".vtt,.srt,text/vtt,application/x-subrip" hidden>
+      </div>
+      <div id="subs-note" class="subs-note"></div>
+    </div>
+
     <div id="video-wrap">
-      <video id="video" controls playsinline autoplay preload="metadata"></video>
+      <video id="video" controls playsinline preload="metadata"></video>
       <div id="hint" data-i18n="player.hint">Space = play/pause · ← → = seek · F = fullscreen · M = mute</div>
+      <div id="resume" class="hidden" role="group" aria-live="polite">
+        <div class="resume-copy">
+          <strong data-i18n="player.resumeTitle">Continue watching?</strong>
+          <span id="resume-note"></span>
+        </div>
+        <button id="resume-go" class="btn primary" type="button" data-i18n="player.resume">Resume</button>
+        <button id="resume-restart" class="btn" type="button" data-i18n="player.startOver">Start over</button>
+      </div>
 
       <div id="loading">
         <div>

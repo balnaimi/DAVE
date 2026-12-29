@@ -69,6 +69,14 @@ function mediaDurationSync(file) {
   });
 }
 
+function runFfmpeg(bin, args) {
+  return new Promise((resolve) => {
+    const proc = spawn(bin, args, { stdio: 'ignore' });
+    proc.on('error', () => resolve(false));
+    proc.on('close', (code) => resolve(code === 0));
+  });
+}
+
 const WIDEVINE_DIR = app.isPackaged
   ? path.join(process.resourcesPath, 'widevine')
   : path.join(APP_ROOT, 'resources', 'widevine');
@@ -87,6 +95,7 @@ const hlsVariantKey = new Map(); // page-scoped normalised HLS variant URL -> ma
 const hlsVariantName = new Map(); // page-scoped HLS variant host + file name -> master id
 const pageArchive = new Map();    // page -> discovered links (not cleared by Clear list)
 const downloads = new Map();    // id -> job
+const pageSubtitles = new Map(); // page URL -> Map(subtitle URL -> { label, lang, url, automatic })
 const stats = { segments: 0, pages: 0 };
 
 // Page-level extraction: used when a site delivers video outside sniffable URLs
@@ -285,6 +294,194 @@ function writeHistory(list) {
     fs.mkdirSync(path.dirname(historyFile()), { recursive: true });
     fs.writeFileSync(historyFile(), JSON.stringify(list.slice(0, 60), null, 2));
   } catch { /* ignore */ }
+}
+
+/* ============================== Subtitles ============================== */
+
+const MAX_SUBTITLE_PAGES = 60;
+const MAX_PAGE_SUBTITLES = 16;
+const SUBTITLE_EXT_RE = /\.(vtt|srt)(?:$|[?#])/i;
+const SUBTITLE_LANG_NAMES = {
+  arabic: 'ar', english: 'en', french: 'fr', spanish: 'es', german: 'de', turkish: 'tr',
+  russian: 'ru', portuguese: 'pt', italian: 'it', dutch: 'nl', persian: 'fa', urdu: 'ur',
+  hindi: 'hi', indonesian: 'id', malay: 'ms', chinese: 'zh', japanese: 'ja', korean: 'ko',
+  hebrew: 'he', swedish: 'sv', norwegian: 'no', danish: 'da', polish: 'pl', ukrainian: 'uk',
+  romanian: 'ro', greek: 'el', thai: 'th', vietnamese: 'vi',
+};
+
+function subtitlePageKey(url) {
+  try {
+    const u = new URL(String(url || ''));
+    u.hash = '';
+    return u.href;
+  } catch { return ''; }
+}
+
+function subtitleLangFromUrl(url) {
+  try {
+    const u = new URL(url);
+    for (const key of ['lang', 'language', 'locale', 'lng', 'srclang', 'lo']) {
+      const value = u.searchParams.get(key);
+      if (value && /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})?$/i.test(value.trim())) {
+        return value.trim().slice(0, 16).toLowerCase();
+      }
+    }
+    let stem = (u.pathname.split('/').filter(Boolean).pop() || '').replace(SUBTITLE_EXT_RE, '');
+    try { stem = decodeURIComponent(stem); } catch { /* ignore */ }
+    const named = /(?:^|[^a-z])(arabic|english|french|spanish|german|turkish|russian|portuguese|italian|dutch|persian|urdu|hindi|indonesian|malay|chinese|japanese|korean|hebrew|swedish|norwegian|danish|polish|ukrainian|romanian|greek|thai|vietnamese)(?=$|[^a-z])/i.exec(stem);
+    if (named) return SUBTITLE_LANG_NAMES[named[1].toLowerCase()] || '';
+    const code = /(?:^|[._\-\/])([a-z]{2})(?:[._\-\/]|$)/i.exec(stem);
+    return code ? code[1].toLowerCase() : '';
+  } catch { return ''; }
+}
+
+function subtitleLabelFromUrl(url) {
+  try {
+    const u = new URL(url);
+    let last = u.pathname.split('/').filter(Boolean).pop() || '';
+    try { last = decodeURIComponent(last); } catch { /* ignore */ }
+    last = last.replace(SUBTITLE_EXT_RE, '').replace(/[._-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!last || /^(subtitles?|captions?|tracks?|sub|vtt|srt)$/i.test(last)) {
+      return subtitleLangFromUrl(url) || 'Subtitles';
+    }
+    return last.slice(0, 80);
+  } catch { return 'Subtitles'; }
+}
+
+function rememberPageSubtitle(pageUrl, sub) {
+  const page = subtitlePageKey(pageUrl);
+  if (!page || !/^https?:/i.test(String(pageUrl || ''))) return false;
+  const url = String((sub && sub.url) || '');
+  if (!/^https?:\/\//i.test(url)) return false;
+  const norm = url.split('#')[0];
+
+  let bucket = pageSubtitles.get(page);
+  if (!bucket) {
+    bucket = new Map();
+    pageSubtitles.set(page, bucket);
+    while (pageSubtitles.size > MAX_SUBTITLE_PAGES) {
+      pageSubtitles.delete(pageSubtitles.keys().next().value);
+    }
+  }
+  if (bucket.has(norm)) return false;
+
+  let label = String((sub && sub.label) || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (!label) label = subtitleLabelFromUrl(url);
+  let lang = String((sub && sub.lang) || '').replace(/\s+/g, '').trim().slice(0, 16).toLowerCase();
+  if (!lang) lang = subtitleLangFromUrl(url);
+
+  bucket.set(norm, {
+    label,
+    lang,
+    url,
+    automatic: Boolean(sub && sub.automatic),
+    source: String((sub && sub.source) || 'site'),
+    at: Date.now(),
+  });
+  while (bucket.size > MAX_PAGE_SUBTITLES) {
+    bucket.delete(bucket.keys().next().value);
+  }
+  return true;
+}
+
+function rememberPageSubtitles(pageUrl, list) {
+  for (const sub of Array.isArray(list) ? list : []) {
+    try { rememberPageSubtitle(pageUrl, sub); } catch { /* ignore */ }
+  }
+}
+
+function subtitlesForPage(pageUrl) {
+  const bucket = pageSubtitles.get(subtitlePageKey(pageUrl));
+  if (!bucket) return [];
+  return [...bucket.values()].map(({ label, lang, url, automatic }) => ({ label, lang, url, automatic }));
+}
+
+/** Remembers whole .vtt/.srt files fetched by the page (HLS subtitle segments are ignored). */
+function rememberSubtitleFromDetails(details) {
+  const url = String((details && details.url) || '');
+  if (!/^https?:/i.test(url) || !SUBTITLE_EXT_RE.test(url)) return;
+  // HLS subtitle playlists are often split into sequential files. Those are
+  // already shown by the player through the manifest, so do not list them.
+  if (/sequence\d*|seg(?:ment)?[-_]?\d+|chunk[-_]?\d+|frag(?:ment)?[-_]?\d+/i.test(url)) return;
+  const page = pageInfoOf(details).url || requestFrameUrl(details);
+  if (!page) return;
+  rememberPageSubtitle(page, {
+    url,
+    label: subtitleLabelFromUrl(url),
+    lang: subtitleLangFromUrl(url),
+    source: 'network',
+  });
+}
+
+/* ============================== Watch positions ============================== */
+
+const positionsFile = () => path.join(app.getPath('userData'), 'positions.json');
+const MAX_WATCH_POSITIONS = 500;
+const POSITION_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+let watchPositions = null;
+
+function loadWatchPositions() {
+  if (watchPositions) return watchPositions;
+  let data = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(positionsFile(), 'utf8'));
+    if (parsed && typeof parsed === 'object') data = parsed;
+  } catch { /* first use */ }
+  const now = Date.now();
+  for (const [key, value] of Object.entries(data)) {
+    const time = Number(value && value.time);
+    const duration = Number(value && value.duration);
+    const at = Number(value && value.at);
+    if (!Number.isFinite(time) || !Number.isFinite(duration) || time < 1 || duration < 1
+      || !Number.isFinite(at) || now - at > POSITION_MAX_AGE_MS) {
+      delete data[key];
+    }
+  }
+  watchPositions = data;
+  return watchPositions;
+}
+
+function writeWatchPositions() {
+  if (!watchPositions) return;
+  try {
+    const entries = Object.entries(watchPositions)
+      .sort((a, b) => (Number(b[1] && b[1].at) || 0) - (Number(a[1] && a[1].at) || 0))
+      .slice(0, MAX_WATCH_POSITIONS);
+    watchPositions = Object.fromEntries(entries);
+    fs.mkdirSync(path.dirname(positionsFile()), { recursive: true });
+    fs.writeFileSync(positionsFile(), JSON.stringify(watchPositions, null, 2));
+  } catch { /* ignore */ }
+}
+
+function watchPositionId(key) {
+  return crypto.createHash('sha1').update(String(key || '')).digest('hex');
+}
+
+function getWatchPosition(key) {
+  if (!key) return null;
+  const value = loadWatchPositions()[watchPositionId(key)];
+  if (!value) return null;
+  return { time: Number(value.time) || 0, duration: Number(value.duration) || 0, at: Number(value.at) || 0 };
+}
+
+function setWatchPosition(key, time, duration) {
+  if (!key) return false;
+  const t = Number(time);
+  const d = Number(duration);
+  if (!Number.isFinite(t) || !Number.isFinite(d) || t < 1 || d < 1) return false;
+  loadWatchPositions()[watchPositionId(key)] = { time: Math.round(t * 100) / 100, duration: Math.round(d * 100) / 100, at: Date.now() };
+  writeWatchPositions();
+  return true;
+}
+
+function clearWatchPosition(key) {
+  if (!key) return false;
+  const positions = loadWatchPositions();
+  const id = watchPositionId(key);
+  if (!positions[id]) return false;
+  delete positions[id];
+  writeWatchPositions();
+  return true;
 }
 
 /* ============================== Updates ============================== */
@@ -919,7 +1116,7 @@ const AD_TYPE_MAP = {
 };
 
 // Never block video/audio links — that is the app's core purpose
-const NEVER_BLOCK_RE = /\.(m3u8|mpd|mp4|m4v|webm|mov|m4s|ts|m4a|mp3|aac|flac|ogg)(\?|#|$)/i;
+const NEVER_BLOCK_RE = /\.(m3u8|mpd|mp4|m4v|webm|mov|m4s|ts|m4a|mp3|aac|flac|ogg|vtt|srt)(\?|#|$)/i;
 
 // Never block human-verification infrastructure: blocking it makes sites reject the browser
 const CHALLENGE_ALLOW_RE = /(^|\.)(challenges\.cloudflare\.com|cloudflare\.com\/cdn-cgi\/challenge-platform|hcaptcha\.com|recaptcha\.net|google\.com\/recaptcha|turnstile)/i;
@@ -1060,6 +1257,13 @@ function logPlayer(line) {
 // so neither interferes with video playback.
 let proxySession = null;
 
+function protocolJson(value, status = 200) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
 function attachMediaProxy(ses) {
   proxySession = session.fromPartition('bv-proxy');
   proxySession.setUserAgent(CHROME_UA);
@@ -1074,6 +1278,30 @@ function attachMediaProxy(ses) {
     if (url.host === 'log') {
       logPlayer('PLAYER ' + String(url.searchParams.get('e') || '').slice(0, 800));
       return new Response('ok');
+    }
+
+    // Clean-player metadata: saved position and subtitles discovered on the page
+    if (url.host === 'meta') {
+      const key = url.searchParams.get('key') || '';
+      const page = url.searchParams.get('page') || '';
+      return protocolJson({
+        position: getWatchPosition(key),
+        subtitles: subtitlesForPage(page),
+      });
+    }
+
+    // Playback progress written by the clean player
+    if (url.host === 'position') {
+      const key = url.searchParams.get('key') || '';
+      if (!key) return protocolJson({ ok: false }, 400);
+      if (url.searchParams.get('clear') === '1') {
+        clearWatchPosition(key);
+        return protocolJson({ ok: true });
+      }
+      const time = Number(url.searchParams.get('p'));
+      const duration = Number(url.searchParams.get('d'));
+      const ok = setWatchPosition(key, time, duration);
+      return protocolJson({ ok }, ok ? 200 : 400);
     }
 
     const target = url.searchParams.get('u');
@@ -1304,6 +1532,7 @@ async function runPageExtraction(pageUrl, pageTitle, guest, seq) {
         pageExtraction.cache.delete(pageExtraction.cache.keys().next().value);
       }
     }
+    rememberPageSubtitles(pageUrl, summary && summary.subtitles);
     if (!summary || (!(summary.formats || []).length && !summary.direct)) return;
     if (findPageCard(pageUrl)) return;
     // The page may have changed while yt-dlp was working. Do not add a card or
@@ -1385,6 +1614,7 @@ function attachSniffer() {
 
   ses.webRequest.onHeadersReceived({ urls: ['*://*/*'] }, (details, callback) => {
     callback({ responseHeaders: details.responseHeaders });
+    try { rememberSubtitleFromDetails(details); } catch { /* ignore */ }
     try { addStream(details); } catch { /* ignore */ }
   });
 
@@ -1546,6 +1776,36 @@ async function runYtDlpJson(url, pageUrl) {
   });
 }
 
+function summarizeSubtitles(info) {
+  const out = [];
+  const seen = new Set();
+  const usedLangs = new Set();
+
+  const collect = (groups, automatic) => {
+    for (const [lang, list] of Object.entries(groups || {})) {
+      if (!Array.isArray(list)) continue;
+      const code = String(lang || '').trim().toLowerCase();
+      if (automatic && usedLangs.has(code)) continue;
+      const pick = list.find((f) => /^(vtt|srt)$/i.test(String(f && f.ext || '')) && /^https?:\/\//i.test(String(f && f.url || '')));
+      if (!pick || seen.has(pick.url)) continue;
+      seen.add(pick.url);
+      if (!automatic && code) usedLangs.add(code);
+      out.push({
+        label: String(pick.name || lang || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+        lang: code,
+        url: pick.url,
+        automatic,
+        source: 'yt-dlp',
+      });
+      if (out.length >= 12) return;
+    }
+  };
+
+  collect(info && info.subtitles, false);
+  if (out.length < 12) collect(info && info.automatic_captions, true);
+  return out.slice(0, 12);
+}
+
 function summarizeFormats(info) {
   const raw = Array.isArray(info.formats) ? info.formats : [];
   let video = raw.filter((f) => f.vcodec && f.vcodec !== 'none');
@@ -1593,6 +1853,7 @@ function summarizeFormats(info) {
     best: best ? best.format_id : 'bv*+ba/b',
     direct: info.url && !info.entries ? info.url : '',
     protocol: info.protocol || '',
+    subtitles: summarizeSubtitles(info),
   };
 }
 
@@ -1663,181 +1924,589 @@ function nextMediaPath(dir, prefix, ext) {
   return file;
 }
 
+/* ------------------------------ Download jobs ------------------------------ */
+
+const downloadJobsFile = () => path.join(app.getPath('userData'), 'download-jobs.json');
+const MAX_DOWNLOAD_JOBS = 40;
+const MAX_AUTO_DOWNLOAD_RETRIES = 2;
+let downloadJobsLoaded = false;
+let downloadJobsTimer = null;
+
+function jobDirFor(job) {
+  return path.join(job.outDir, `.bvtmp-${job.id}`);
+}
+
+function removeJobDir(job) {
+  try { fs.rmSync(jobDirFor(job), { recursive: true, force: true }); } catch { /* ignore */ }
+}
+
+function downloadHasData(job) {
+  try {
+    const dir = jobDirFor(job);
+    if (!fs.existsSync(dir)) return false;
+    return fs.readdirSync(dir, { withFileTypes: true }).some((entry) => {
+      if (!entry.isFile()) return false;
+      try { return fs.statSync(path.join(dir, entry.name)).size > 0; } catch { return false; }
+    });
+  } catch { return false; }
+}
+
+function downloadJobSnapshot(job) {
+  return {
+    id: job.id,
+    url: job.url,
+    formatId: job.formatId || '',
+    pageUrl: job.pageUrl || '',
+    referer: job.referer || '',
+    title: job.title || '',
+    kind: job.kind || '',
+    displayName: job.displayName || '',
+    outDir: job.outDir,
+    startedAt: job.startedAt || Date.now(),
+    updatedAt: job.updatedAt || Date.now(),
+    status: job.status,
+    percent: Number(job.percent) || 0,
+    downloaded: Number(job.downloaded) || 0,
+    total: Number(job.total) || 0,
+    speed: job.speed || '',
+    eta: job.eta || '',
+    filename: job.filename || '',
+    retryCount: job.retryCount || 0,
+    message: job.message || '',
+  };
+}
+
+function normalizePersistedDownload(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '');
+  const url = String(raw.url || '');
+  if (!id || !/^https?:\/\//i.test(url)) return null;
+
+  const rawStatus = String(raw.status || 'paused');
+  let status = '';
+  if (rawStatus === 'paused' || rawStatus === 'error') status = rawStatus;
+  else if (['starting', 'downloading', 'merging', 'resuming', 'retrying', 'pausing'].includes(rawStatus)) status = 'paused';
+  else return null;
+
+  const outDir = String(raw.outDir || settings.outputDir) || settings.outputDir;
+  const job = {
+    id,
+    url,
+    formatId: raw.formatId ? String(raw.formatId) : '',
+    pageUrl: String(raw.pageUrl || ''),
+    referer: String(raw.referer || ''),
+    title: String(raw.title || '').slice(0, 300),
+    kind: String(raw.kind || ''),
+    displayName: /^video\d+$/i.test(String(raw.displayName || '')) ? String(raw.displayName) : '',
+    outDir,
+    startedAt: Number(raw.startedAt) || Date.now(),
+    updatedAt: Number(raw.updatedAt) || Date.now(),
+    status,
+    percent: Math.max(0, Math.min(100, Number(raw.percent) || 0)),
+    downloaded: Math.max(0, Number(raw.downloaded) || 0),
+    total: Math.max(0, Number(raw.total) || 0),
+    speed: String(raw.speed || ''),
+    eta: String(raw.eta || ''),
+    filename: String(raw.filename || ''),
+    retryCount: 0,
+    message: String(raw.message || '').slice(0, 500),
+    proc: null,
+    cancelled: false,
+    pauseRequested: false,
+    retryTimer: null,
+    runSeq: 0,
+    cookieFile: '',
+    pathFile: '',
+    titleFile: '',
+  };
+  if (!job.displayName) job.displayName = reserveVideoBase(outDir);
+  return job;
+}
+
+function loadDownloadJobs() {
+  if (downloadJobsLoaded) return;
+  downloadJobsLoaded = true;
+  let rows = [];
+  try { rows = JSON.parse(fs.readFileSync(downloadJobsFile(), 'utf8')); } catch { return; }
+  if (!Array.isArray(rows)) return;
+  const sorted = rows.slice(0, MAX_DOWNLOAD_JOBS)
+    .sort((a, b) => (Number(b && b.updatedAt) || 0) - (Number(a && a.updatedAt) || 0));
+  for (const raw of sorted) {
+    const job = normalizePersistedDownload(raw);
+    if (!job || downloads.has(job.id)) continue;
+    downloads.set(job.id, job);
+    reservedNames.add(job.displayName);
+  }
+}
+
+function writeDownloadJobsNow() {
+  if (downloadJobsTimer) {
+    clearTimeout(downloadJobsTimer);
+    downloadJobsTimer = null;
+  }
+  try {
+    const list = [...downloads.values()]
+      .filter((job) => job && job.id && job.url && !['done', 'cancelled'].includes(job.status))
+      .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))
+      .map(downloadJobSnapshot)
+      .slice(0, MAX_DOWNLOAD_JOBS);
+    fs.mkdirSync(path.dirname(downloadJobsFile()), { recursive: true });
+    fs.writeFileSync(downloadJobsFile(), JSON.stringify(list, null, 2));
+  } catch { /* ignore */ }
+}
+
+function schedulePersistDownloads() {
+  if (downloadJobsTimer) return;
+  downloadJobsTimer = setTimeout(() => {
+    downloadJobsTimer = null;
+    writeDownloadJobsNow();
+  }, 1200);
+}
+
+function jobEvent(job, status, extra = {}) {
+  return {
+    status,
+    title: job.displayName || job.title || 'video',
+    url: job.url,
+    percent: Number(job.percent) || 0,
+    downloaded: Number(job.downloaded) || 0,
+    total: Number(job.total) || 0,
+    speed: job.speed || '',
+    eta: job.eta || '',
+    filename: job.filename || '',
+    retryCount: job.retryCount || 0,
+    message: job.message || '',
+    ...extra,
+  };
+}
+
+function isRetryableDownloadError(message) {
+  const text = String(message || '');
+  if (!text) return true;
+  if (/Unsupported URL|is not a valid URL|Invalid URL|Private video|Video unavailable|This video is unavailable|Sign in|Login required|Requested format is not available|No video formats found|HTTP Error (?:400|401|403|404|405|410|451)\b|DRM|geo[- ]?restricted|not available in your country|No space left|Read-only file system|Permission denied|EACCES|EROFS|ENOSPC/i.test(text)) return false;
+  return true;
+}
+
 function cleanStaleJobs(dir) {
+  const keep = new Set();
+  for (const job of downloads.values()) {
+    if (job && job.outDir === dir) keep.add(`.bvtmp-${job.id}`);
+  }
   try {
     for (const entry of fs.readdirSync(dir)) {
-      if (!entry.startsWith('.bvtmp-')) continue;
+      if (!entry.startsWith('.bvtmp-') || keep.has(entry)) continue;
       const full = path.join(dir, entry);
       try {
-        if (Date.now() - fs.statSync(full).mtimeMs > 6 * 3600 * 1000) fs.rmSync(full, { recursive: true, force: true });
+        if (Date.now() - fs.statSync(full).mtimeMs > 7 * 24 * 3600 * 1000) fs.rmSync(full, { recursive: true, force: true });
       } catch { /* ignore */ }
     }
   } catch { /* ignore */ }
 }
 
+async function beginDownload(job, eventStatus = 'starting') {
+  if (!job || job.proc || job.launching || job.cancelled) return false;
+  job.launching = true;
+  job.pauseRequested = false;
+  job.message = '';
+  job.status = eventStatus === 'resuming' ? 'resuming' : 'starting';
+  job.updatedAt = Date.now();
+  emitDownload(job.id, jobEvent(job, eventStatus));
+  schedulePersistDownloads();
+
+  let cookieFile = null;
+  const cleanupFiles = async () => {
+    for (const file of [cookieFile, job.pathFile, job.titleFile]) {
+      if (!file) continue;
+      try { await fsp.unlink(file); } catch { /* ignore */ }
+    }
+    job.cookieFile = '';
+    job.pathFile = '';
+    job.titleFile = '';
+  };
+  const abortCancelled = async () => {
+    await cleanupFiles();
+    removeJobDir(job);
+    reservedNames.delete(job.displayName);
+    downloads.delete(job.id);
+    emitDownload(job.id, jobEvent(job, 'cancelled'));
+    writeDownloadJobsNow();
+    return false;
+  };
+
+  try {
+    try { fs.mkdirSync(job.outDir, { recursive: true }); } catch { /* ignore */ }
+    cleanStaleJobs(job.outDir);
+    try { fs.mkdirSync(jobDirFor(job), { recursive: true }); } catch { /* ignore */ }
+
+    cookieFile = await exportCookies(job.url).catch(() => null);
+    job.cookieFile = cookieFile || '';
+    if (job.cancelled) return await abortCancelled();
+
+    if (job.pauseRequested) {
+      await cleanupFiles();
+      job.status = 'paused';
+      job.updatedAt = Date.now();
+      emitDownload(job.id, jobEvent(job, 'paused'));
+      writeDownloadJobsNow();
+      return false;
+    }
+
+    job.pathFile = path.join(app.getPath('temp'), `bv-path-${job.id}.txt`);
+    job.titleFile = path.join(app.getPath('temp'), `bv-title-${job.id}.txt`);
+    const pathFile = job.pathFile;
+    const titleFile = job.titleFile;
+
+    const args = [
+      ...baseArgs(),
+      '--concurrent-fragments', '8',
+      '--progress-template',
+      'PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes_estimate)s',
+      '--print-to-file', 'after_move:filepath', pathFile,
+      '--print-to-file', 'after_move:title', titleFile,
+      '--merge-output-format', 'mp4',
+      '-o', path.join(jobDirFor(job), 'media.%(ext)s'),
+    ];
+    if (job.formatId) args.push('-f', job.formatId);
+    else args.push('-f', 'bv*+ba/b');
+    if (job.referer || job.pageUrl) args.push('--referer', job.referer || job.pageUrl);
+    if (cookieFile) args.push('--cookies', cookieFile);
+    args.push('--', job.url);
+
+    let proc;
+    try {
+      proc = spawn(YTDLP, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      });
+    } catch (e) {
+      await cleanupFiles();
+      job.status = 'error';
+      job.message = String((e && e.message) || e);
+      job.updatedAt = Date.now();
+      if (!downloadHasData(job)) removeJobDir(job);
+      emitDownload(job.id, jobEvent(job, 'error', { message: job.message }));
+      writeDownloadJobsNow();
+      return false;
+    }
+    job.proc = proc;
+
+    let stderr = '';
+    let buffer = '';
+    let settled = false;
+
+    const finish = async (code, spawnError) => {
+      if (settled) return;
+      settled = true;
+      if (job.proc === proc) job.proc = null;
+
+      let finalPath = '';
+      let ytTitle = '';
+      if (!spawnError) {
+        try { finalPath = (await fsp.readFile(pathFile, 'utf8')).trim(); } catch { /* ignore */ }
+        try { ytTitle = (await fsp.readFile(titleFile, 'utf8')).trim(); } catch { /* ignore */ }
+      }
+      await cleanupFiles();
+
+      if (!spawnError && code === 0 && finalPath && fs.existsSync(finalPath)) {
+        try {
+          const ext = (path.extname(finalPath) || '.mp4').replace(/^\./, '');
+          let base = job.displayName || reserveVideoBase(job.outDir);
+          while (fs.existsSync(path.join(job.outDir, `${base}.${ext}`))) {
+            reservedNames.delete(base);
+            base = reserveVideoBase(job.outDir);
+          }
+          const dest = path.join(job.outDir, `${base}.${ext}`);
+          await fsp.rename(finalPath, dest);
+          finalPath = dest;
+        } catch {
+          try {
+            const dest = path.join(job.outDir, `${job.displayName || reserveVideoBase(job.outDir)}${path.extname(finalPath) || '.mp4'}`);
+            await fsp.rename(finalPath, dest);
+            finalPath = dest;
+          } catch { /* keep whatever exists */ }
+        }
+        reservedNames.delete(job.displayName);
+        removeJobDir(job);
+        job.status = 'done';
+        job.percent = 100;
+        job.updatedAt = Date.now();
+        downloads.delete(job.id);
+        emitDownload(job.id, jobEvent(job, 'done', {
+          percent: 100,
+          path: finalPath,
+          filename: path.basename(finalPath),
+        }));
+        const history = readHistory();
+        history.unshift({
+          id: job.id,
+          title: job.title || ytTitle || path.basename(finalPath),
+          filename: path.basename(finalPath),
+          path: finalPath,
+          url: job.url,
+          kind: job.kind || '',
+          at: Date.now(),
+        });
+        writeHistory(history);
+        writeDownloadJobsNow();
+        return;
+      }
+
+      if (job.cancelled) {
+        removeJobDir(job);
+        reservedNames.delete(job.displayName);
+        downloads.delete(job.id);
+        emitDownload(job.id, jobEvent(job, 'cancelled'));
+        writeDownloadJobsNow();
+        return;
+      }
+
+      if (job.pauseRequested) {
+        job.status = 'paused';
+        job.updatedAt = Date.now();
+        emitDownload(job.id, jobEvent(job, 'paused'));
+        writeDownloadJobsNow();
+        return;
+      }
+
+      let message = '';
+      if (spawnError) {
+        const missing = spawnError && spawnError.code === 'ENOENT';
+        message = missing
+          ? 'yt-dlp is missing — rebuild the package or install it'
+          : String((spawnError && spawnError.message) || spawnError);
+      } else {
+        message = stderr.split('\n').filter((line) => line.trim() && !line.includes('WARNING')).pop()
+          || `Download failed (code ${code})`;
+        message = message.replace(/^ERROR:\s*/, '');
+      }
+      job.message = message;
+      job.updatedAt = Date.now();
+
+      const attempt = (job.retryCount || 0) + 1;
+      if (!spawnError && isRetryableDownloadError(message) && attempt <= MAX_AUTO_DOWNLOAD_RETRIES) {
+        job.retryCount = attempt;
+        job.status = 'retrying';
+        emitDownload(job.id, jobEvent(job, 'retrying', { attempt, max: MAX_AUTO_DOWNLOAD_RETRIES }));
+        writeDownloadJobsNow();
+        job.retryTimer = setTimeout(() => {
+          job.retryTimer = null;
+          if (job.cancelled || job.pauseRequested) return;
+          beginDownload(job, 'resuming').catch((e) => {
+            job.status = 'error';
+            job.message = String((e && e.message) || e);
+            job.updatedAt = Date.now();
+            emitDownload(job.id, jobEvent(job, 'error', { message: job.message }));
+            writeDownloadJobsNow();
+          });
+        }, 2000 * attempt);
+        return;
+      }
+
+      job.status = 'error';
+      if (!downloadHasData(job)) removeJobDir(job);
+      emitDownload(job.id, jobEvent(job, 'error', { message }));
+      writeDownloadJobsNow();
+    };
+
+    proc.stdout.on('data', (chunk) => {
+      buffer += chunk.toString();
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        const text = line.trim();
+        if (!text) continue;
+
+        if (text.startsWith('PROG|')) {
+          const [, pct, speed, eta, done, total] = text.split('|');
+          const percent = parseFloat(String(pct).replace('%', '').trim());
+          if (Number.isFinite(percent)) job.percent = percent;
+          job.status = 'downloading';
+          job.speed = (speed || '').trim();
+          job.eta = (eta || '').trim();
+          job.downloaded = Number(done) || 0;
+          job.total = Number(total) || 0;
+          job.updatedAt = Date.now();
+          emitDownload(job.id, jobEvent(job, 'downloading'));
+          schedulePersistDownloads();
+        } else if (text.includes('Destination:')) {
+          const name = text.split('Destination:').pop().trim();
+          const ext = path.extname(name) || '.mp4';
+          // Temp name inside the work folder is never shown to the user
+          job.filename = `${job.displayName || 'video'}${ext}`;
+          job.updatedAt = Date.now();
+          emitDownload(job.id, jobEvent(job, job.status === 'merging' ? 'merging' : 'downloading'));
+        } else if (text.includes('[Merger]') || text.includes('[FixupM3u8]')) {
+          job.status = 'merging';
+          job.updatedAt = Date.now();
+          emitDownload(job.id, jobEvent(job, 'merging'));
+          schedulePersistDownloads();
+        }
+      }
+    });
+
+    proc.stderr.on('data', (d) => {
+      stderr += d.toString();
+      if (stderr.length > 20000) stderr = stderr.slice(-20000);
+    });
+    proc.on('close', (code) => { finish(code, null).catch(() => {}); });
+    proc.on('error', (e) => { finish(1, e).catch(() => {}); });
+    return true;
+  } finally {
+    job.launching = false;
+  }
+}
+
 async function startDownload({ url, formatId, pageUrl, referer, title, kind }) {
   if (!url || !/^https?:\/\//i.test(url)) throw new Error('Invalid URL');
 
+  loadDownloadJobs();
   const id = crypto.randomUUID();
-  const cookieFile = await exportCookies(url).catch(() => null);
-  const pathFile = path.join(app.getPath('temp'), `bv-path-${id}.txt`);
-  const titleFile = path.join(app.getPath('temp'), `bv-title-${id}.txt`);
   const outDir = settings.outputDir;
-
   try { fs.mkdirSync(outDir, { recursive: true }); } catch { /* ignore */ }
   cleanStaleJobs(outDir);
 
-  // Download inside a temp folder, then move to the final name — prevents overwriting existing files
-  const jobDir = path.join(outDir, `.bvtmp-${id}`);
-  try { fs.mkdirSync(jobDir, { recursive: true }); } catch { /* ignore */ }
-
-  const args = [
-    ...baseArgs(),
-    '--concurrent-fragments', '8',
-    '--progress-template',
-    'PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes_estimate)s',
-    '--print-to-file', 'after_move:filepath', pathFile,
-    '--print-to-file', 'after_move:title', titleFile,
-    '--merge-output-format', 'mp4',
-    '-o', path.join(jobDir, 'media.%(ext)s'),
-  ];
-  if (formatId) args.push('-f', formatId);
-  else args.push('-f', 'bv*+ba/b');
-  if (referer || pageUrl) args.push('--referer', referer || pageUrl);
-  if (cookieFile) args.push('--cookies', cookieFile);
-  args.push('--', url);
-
-  const proc = spawn(YTDLP, args, {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-  });
-  const displayName = reserveVideoBase(outDir);
-  const job = { id, url, title: title || '', displayName, proc, cookieFile, pathFile, startedAt: Date.now(), status: 'starting' };
+  const now = Date.now();
+  const job = {
+    id,
+    url,
+    formatId: formatId || '',
+    pageUrl: pageUrl || '',
+    referer: referer || '',
+    title: title || '',
+    kind: kind || '',
+    displayName: reserveVideoBase(outDir),
+    outDir,
+    startedAt: now,
+    updatedAt: now,
+    status: 'starting',
+    percent: 0,
+    downloaded: 0,
+    total: 0,
+    speed: '',
+    eta: '',
+    filename: '',
+    retryCount: 0,
+    message: '',
+    proc: null,
+    cancelled: false,
+    pauseRequested: false,
+    retryTimer: null,
+    runSeq: 0,
+    launching: false,
+    cookieFile: '',
+    pathFile: '',
+    titleFile: '',
+  };
   downloads.set(id, job);
+  schedulePersistDownloads();
 
-  emitDownload(id, { status: 'starting', title: displayName, url });
-
-  let stderr = '';
-  let buffer = '';
-
-  proc.stdout.on('data', (chunk) => {
-    buffer += chunk.toString();
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
-    for (const line of lines) {
-      const text = line.trim();
-      if (!text) continue;
-
-      if (text.startsWith('PROG|')) {
-        const [, pct, speed, eta, done, total] = text.split('|');
-        const percent = parseFloat(String(pct).replace('%', '').trim());
-        emitDownload(id, {
-          status: 'downloading',
-          percent: Number.isFinite(percent) ? percent : 0,
-          speed: (speed || '').trim(),
-          eta: (eta || '').trim(),
-          downloaded: Number(done) || 0,
-          total: Number(total) || 0,
-        });
-      } else if (text.includes('Destination:')) {
-        const name = text.split('Destination:').pop().trim();
-        const ext = path.extname(name) || '.mp4';
-        // Temp name inside the work folder is never shown to the user
-        const shown = `${job.displayName || 'video'}${ext}`;
-        emitDownload(id, { status: 'downloading', filename: shown });
-      } else if (text.includes('[Merger]') || text.includes('[FixupM3u8]')) {
-        emitDownload(id, { status: 'merging' });
-      }
-    }
-  });
-
-  proc.stderr.on('data', (d) => { stderr += d.toString(); if (stderr.length > 20000) stderr = stderr.slice(-20000); });
-
-  proc.on('close', async (code) => {
-    let finalPath = '';
-    let ytTitle = '';
-    try { finalPath = (await fsp.readFile(pathFile, 'utf8')).trim(); } catch { /* ignore */ }
-    try { ytTitle = (await fsp.readFile(titleFile, 'utf8')).trim(); } catch { /* ignore */ }
-    try { await fsp.unlink(pathFile); } catch { /* ignore */ }
-    try { await fsp.unlink(titleFile); } catch { /* ignore */ }
-    if (cookieFile) { try { await fsp.unlink(cookieFile); } catch { /* ignore */ } }
-
-    let renamed = '';
-    if (code === 0 && finalPath && fs.existsSync(finalPath)) {
-      try {
-        const ext = (path.extname(finalPath) || '.mp4').replace(/^\./, '');
-        let base = job.displayName || reserveVideoBase(outDir);
-        // If the file exists now (e.g. created manually), take the next number
-        while (fs.existsSync(path.join(outDir, `${base}.${ext}`))) {
-          reservedNames.delete(base);
-          base = reserveVideoBase(outDir);
-        }
-        const dest = path.join(outDir, `${base}.${ext}`);
-        await fsp.rename(finalPath, dest);
-        renamed = dest;
-        finalPath = dest;
-      } catch {
-        try {
-          const dest = path.join(outDir, `${job.displayName || reserveVideoBase(outDir)}${path.extname(finalPath) || '.mp4'}`);
-          await fsp.rename(finalPath, dest);
-          renamed = dest;
-          finalPath = dest;
-        } catch { /* ignore */ }
-      }
-    }
-    reservedNames.delete(job.displayName);
-
-    if (fs.existsSync(jobDir)) {
-      try { fs.rmSync(jobDir, { recursive: true, force: true }); } catch { /* ignore */ }
-    }
-
-    if (code === 0 && finalPath) {
-      job.status = 'done';
-      emitDownload(id, { status: 'done', percent: 100, path: finalPath, filename: path.basename(renamed || finalPath) });
-      const history = readHistory();
-      history.unshift({
-        id,
-        title: job.title || ytTitle || path.basename(renamed || finalPath),
-        filename: path.basename(renamed || finalPath),
-        path: finalPath,
-        url,
-        kind: kind || '',
-        at: Date.now(),
-      });
-      writeHistory(history);
-    } else if (job.cancelled) {
-      emitDownload(id, { status: 'cancelled' });
-    } else {
-      job.status = 'error';
-      const msg = stderr.split('\n').filter((l) => l.trim() && !l.includes('WARNING')).pop()
-        || `Download failed (code ${code})`;
-      emitDownload(id, { status: 'error', message: msg.replace(/^ERROR:\s*/, '') });
-    }
-    downloads.delete(id);
-  });
-
-  proc.on('error', async (e) => {
-    const missing = e && e.code === 'ENOENT';
-    emitDownload(id, {
-      status: 'error',
-      message: missing ? 'yt-dlp is missing — rebuild the package or install it' : String(e && e.message || e),
-    });
-    reservedNames.delete(job.displayName);
-    downloads.delete(id);
-    if (cookieFile) { try { await fsp.unlink(cookieFile); } catch { /* ignore */ } }
-    try { await fsp.unlink(pathFile); } catch { /* ignore */ }
-    try { await fsp.unlink(titleFile); } catch { /* ignore */ }
-    try { fs.rmSync(jobDir, { recursive: true, force: true }); } catch { /* ignore */ }
-  });
-
+  try {
+    await beginDownload(job, 'starting');
+  } catch (e) {
+    job.status = 'error';
+    job.message = String((e && e.message) || e);
+    job.updatedAt = Date.now();
+    emitDownload(id, jobEvent(job, 'error', { message: job.message }));
+    writeDownloadJobsNow();
+  }
   return { id };
+}
+
+function pauseDownload(id) {
+  const job = downloads.get(id);
+  if (!job || job.cancelled) return false;
+  if (['paused', 'error', 'done', 'cancelled'].includes(job.status)) return false;
+
+  if (job.retryTimer) {
+    clearTimeout(job.retryTimer);
+    job.retryTimer = null;
+    job.pauseRequested = true;
+    job.status = 'paused';
+    job.updatedAt = Date.now();
+    emitDownload(job.id, jobEvent(job, 'paused'));
+    writeDownloadJobsNow();
+    return true;
+  }
+
+  if (job.proc) {
+    if (job.pauseRequested) return true;
+    job.pauseRequested = true;
+    job.status = 'pausing';
+    job.updatedAt = Date.now();
+    emitDownload(job.id, jobEvent(job, 'pausing'));
+    try { job.proc.kill('SIGINT'); } catch { /* ignore */ }
+    setTimeout(() => {
+      if (job.proc && job.pauseRequested) {
+        try { job.proc.kill('SIGKILL'); } catch { /* ignore */ }
+      }
+    }, 4000);
+    schedulePersistDownloads();
+    return true;
+  }
+
+  if (job.launching) {
+    job.pauseRequested = true;
+    job.status = 'pausing';
+    job.updatedAt = Date.now();
+    emitDownload(job.id, jobEvent(job, 'pausing'));
+    schedulePersistDownloads();
+    return true;
+  }
+  return false;
+}
+
+async function resumeDownload(id) {
+  const job = downloads.get(id);
+  if (!job) return { ok: false, error: 'Download not found' };
+  if (job.cancelled) return { ok: false, error: 'Download canceled' };
+  if (job.proc || job.launching) return { ok: false, error: 'Already running' };
+  if (!['paused', 'error'].includes(job.status)) return { ok: false, error: 'Not paused' };
+
+  job.pauseRequested = false;
+  job.cancelled = false;
+  job.retryCount = 0;
+  job.message = '';
+  job.updatedAt = Date.now();
+  job.status = 'resuming';
+  writeDownloadJobsNow();
+  await beginDownload(job, 'resuming');
+  return { ok: true };
+}
+
+function cancelDownload(id) {
+  const job = downloads.get(id);
+  if (!job) return false;
+
+  job.cancelled = true;
+  if (job.retryTimer) {
+    clearTimeout(job.retryTimer);
+    job.retryTimer = null;
+  }
+  if (job.proc) {
+    try { job.proc.kill('SIGINT'); } catch { /* ignore */ }
+    setTimeout(() => {
+      if (job.proc) {
+        try { job.proc.kill('SIGKILL'); } catch { /* ignore */ }
+      }
+    }, 4000);
+    schedulePersistDownloads();
+    return true;
+  }
+  if (job.launching) return true;
+
+  removeJobDir(job);
+  reservedNames.delete(job.displayName);
+  downloads.delete(id);
+  emitDownload(id, jobEvent(job, 'cancelled'));
+  writeDownloadJobsNow();
+  return true;
 }
 
 /* ============================== Window ============================== */
 
 /* ============================== Copy & paste ============================== */
 
-function playerUrlFor(srcUrl, refUrl) {
+function playerUrlFor(srcUrl, refUrl, pageUrl, pageTitle) {
   let type = 'file';
   if (/\.m3u8(\?|#|$)/i.test(srcUrl)) type = 'hls';
   else if (/\.mpd(\?|#|$)/i.test(srcUrl)) type = 'dash';
@@ -1845,6 +2514,8 @@ function playerUrlFor(srcUrl, refUrl) {
   url.searchParams.set('src', srcUrl);
   url.searchParams.set('type', type);
   url.searchParams.set('ref', refUrl || '');
+  url.searchParams.set('page', pageUrl || '');
+  if (pageTitle) url.searchParams.set('title', pageTitle);
   url.searchParams.set('t', MEDIA_TOKEN);
   return url.href;
 }
@@ -1904,7 +2575,7 @@ function attachEditing(contents) {
       if (template.length) template.push({ type: 'separator' });
       const mediaRef = params.frameURL || params.pageURL || '';
       template.push(
-        { label: t('menu.openPlayer'), click: () => mainWindow?.webContents.send('nav:open', playerUrlFor(params.srcURL, mediaRef)) },
+        { label: t('menu.openPlayer'), click: () => mainWindow?.webContents.send('nav:open', playerUrlFor(params.srcURL, mediaRef, params.pageURL || '', contents.getTitle ? contents.getTitle() : '')) },
         { label: t('menu.copyMediaUrl'), click: () => clipboard.writeText(params.srcURL) },
         { label: t('menu.downloadFile'), click: () => mainWindow?.webContents.send('download:quick', { url: params.srcURL, pageUrl: params.pageURL, referer: mediaRef }) },
       );
@@ -2158,12 +2829,6 @@ function registerIpc() {
 
   /* ------------------------------ Maintenance / cache ------------------------------ */
 
-  const runFfmpeg = (bin, args) => new Promise((resolve) => {
-    const proc = spawn(bin, args, { stdio: 'ignore' });
-    proc.on('error', () => resolve(false));
-    proc.on('close', (code) => resolve(code === 0));
-  });
-
   const mediaDuration = (bin, file) => new Promise((resolve) => {
     const proc = spawn(bin, ['-hide_banner', '-i', file]);
     let err = '';
@@ -2291,17 +2956,14 @@ function registerIpc() {
   });
 
   ipcMain.handle('download:cancel', (_e, id) => {
-    const job = downloads.get(id);
-    if (!job) return false;
-    job.cancelled = true;
-    try { job.proc.kill('SIGINT'); } catch { /* ignore */ }
-    setTimeout(() => { try { if (!job.proc.killed) job.proc.kill('SIGKILL'); } catch { /* ignore */ } }, 4000);
-    return true;
+    return cancelDownload(id);
   });
+  ipcMain.handle('download:pause', (_e, id) => pauseDownload(id));
+  ipcMain.handle('download:resume', (_e, id) => resumeDownload(id));
 
-  ipcMain.handle('downloads:active', () => [...downloads.values()].map((j) => ({
-    id: j.id, url: j.url, title: j.title, status: j.status, startedAt: j.startedAt,
-  })));
+  ipcMain.handle('downloads:active', () => [...downloads.values()]
+    .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))
+    .map(downloadJobSnapshot));
   ipcMain.handle('downloads:history', () => readHistory());
   ipcMain.handle('downloads:clear-history', () => { writeHistory([]); return true; });
 
@@ -2413,6 +3075,7 @@ async function runScreenshot(outPath) {
       + '?src=' + encodeURIComponent('https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8')
       + '&type=hls&ref=' + encodeURIComponent('https://example.com/')
       + '&title=' + encodeURIComponent('Demo video — clean view')
+      + '&key=' + encodeURIComponent('demo-player-' + Date.now())
       + '&t=' + MEDIA_TOKEN
     : 'file://' + path.join(APP_ROOT, 'test', 'selftest.html');
 
@@ -2593,7 +3256,7 @@ async function runPlayerTest() {
   const playerRef = process.env.BV_PLAYER_REF || 'https://example.com/';
   const playerUrl = 'file://' + path.join(UI_DIR, 'player.html')
     + `?src=${encodeURIComponent(streamUrl)}&type=${encodeURIComponent(playerType)}&ref=${encodeURIComponent(playerRef)}`
-    + `&title=${encodeURIComponent('Player test')}&t=${MEDIA_TOKEN}`;
+    + `&title=${encodeURIComponent('Player test')}&key=${encodeURIComponent('player-test-' + Date.now())}&t=${MEDIA_TOKEN}`;
 
   await mainWindow.webContents.executeJavaScript(
     `document.getElementById('view').loadURL(${JSON.stringify(playerUrl)})`
@@ -2727,6 +3390,11 @@ async function runAudit() {
   const add = (name, ok, detail = {}) => results.push({ name, ok: Boolean(ok), ...detail });
 
   const AUDIT_HLS = 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8';
+  const AUDIT_SUB_HLS = 'https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_ts/master.m3u8';
+  const auditStamp = Date.now();
+  const auditPlayerKey = `audit-player-${auditStamp}`;
+  const auditFileKey = `audit-file-${auditStamp}`;
+  const auditSubKey = `audit-subs-${auditStamp}`;
   const auditDir = path.join(app.getPath('temp'), `bv-audit-${Date.now()}`);
   fs.mkdirSync(auditDir, { recursive: true });
   const originalOut = settings.outputDir;
@@ -2804,7 +3472,7 @@ async function runAudit() {
     add('ui.title-version', String(title).includes(app.getVersion()), { title });
 
     const apiKeys = await ui('Object.keys(window.blobVideo || {})');
-    const need = ['getStreams', 'getFormats', 'download', 'cancelDownload', 'history', 'getSettings', 'playerToken', 'getUpdateState', 'checkForUpdates', 'downloadUpdate', 'onStreamFound', 'onDownloadEvent', 'onAdblockStats', 'allowNavigation', 'onProtectionBlocked', 'siteKey', 'onGuideToggle', 'onUpdateState'];
+    const need = ['getStreams', 'getFormats', 'download', 'cancelDownload', 'pauseDownload', 'resumeDownload', 'activeDownloads', 'history', 'getSettings', 'playerToken', 'getUpdateState', 'checkForUpdates', 'downloadUpdate', 'onStreamFound', 'onDownloadEvent', 'onAdblockStats', 'allowNavigation', 'onProtectionBlocked', 'siteKey', 'onGuideToggle', 'onUpdateState'];
     add('ui.preload-api', need.every((k) => apiKeys.includes(k)), { count: apiKeys.length });
     const cleanControls = await ui(`Boolean(document.querySelector('#auto-clean')
       && document.querySelector('#auto-clean-exceptions')
@@ -2892,6 +3560,25 @@ async function runAudit() {
       add('formats.list', false, { error: formatError });
     }
 
+    const subtitleSummary = summarizeSubtitles({
+      subtitles: {
+        ar: [
+          { ext: 'json3', url: 'https://example.test/ar.json3', name: 'Arabic' },
+          { ext: 'vtt', url: 'https://example.test/ar.vtt', name: 'Arabic' },
+        ],
+        en: [{ ext: 'srt', url: 'https://example.test/en.srt', name: 'English' }],
+      },
+      automatic_captions: {
+        ar: [{ ext: 'vtt', url: 'https://example.test/ar-auto.vtt', name: 'Arabic auto' }],
+        fr: [{ ext: 'vtt', url: 'https://example.test/fr-auto.vtt', name: 'French auto' }],
+      },
+    });
+    add('subs.summary', subtitleSummary.length === 3
+      && subtitleSummary[0].url === 'https://example.test/ar.vtt' && subtitleSummary[0].automatic === false
+      && subtitleSummary[1].url === 'https://example.test/en.srt'
+      && subtitleSummary[2].url === 'https://example.test/fr-auto.vtt' && subtitleSummary[2].automatic === true,
+    { items: subtitleSummary.map((s) => ({ lang: s.lang, ext: s.url.split('.').pop(), auto: s.automatic })) });
+
     /* ---------- 5) Download ---------- */
     const d1 = await waitDownload({ url: AUDIT_HLS, formatId: 'worst', title: 'test 1' });
     add('download.first', d1.status === 'done' && /^video\d{2,}\.mp4$/.test(d1.filename || ''), { file: d1.filename });
@@ -2931,6 +3618,158 @@ async function runAudit() {
 
     const de = await waitDownload({ url: 'https://example.com/definitely-not-a-video.m3u8', formatId: 'worst' }, 45000);
     add('download.error', de.status === 'error', { message: String(de.message || '').slice(0, 70) });
+
+    const retryPolicy = isRetryableDownloadError('HTTP Error 404') === false
+      && isRetryableDownloadError('Unsupported URL') === false
+      && isRetryableDownloadError('Connection reset by peer') === true;
+    add('download.retry-policy', retryPolicy);
+
+    /* ---------- 5b) Download: pause, resume, persistence and auto-retry ---------- */
+    let dlTestServer = null;
+    let dlSample = '';
+    try {
+      const http = require('node:http');
+      dlSample = path.join(app.getPath('temp'), `bv-audit-dl-${Date.now()}.mp4`);
+      const generated = FFMPEG_DIR ? await runFfmpeg(path.join(FFMPEG_DIR, 'ffmpeg'), [
+        '-y', '-v', 'error',
+        '-f', 'lavfi', '-i', 'color=c=0x223355:s=320x180:d=8',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=8',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '32k', '-shortest', dlSample,
+      ]) : false;
+      if (!generated || !fs.existsSync(dlSample)) throw new Error('Could not create the local download test video');
+      const data = fs.readFileSync(dlSample);
+      let retryFailures = 0;
+      dlTestServer = http.createServer((req, res) => {
+        const reqUrl = new URL(req.url, 'http://127.0.0.1');
+        if (reqUrl.pathname === '/retry.mp4' && retryFailures < 2) {
+          retryFailures += 1;
+          req.socket.destroy();
+          return;
+        }
+        if (!['/pause.mp4', '/retry.mp4'].includes(reqUrl.pathname)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+        let start = m ? Number(m[1]) : 0;
+        let end = m && m[2] ? Math.min(Number(m[2]), data.length - 1) : data.length - 1;
+        if (!Number.isFinite(start) || start < 0 || start > end) {
+          res.writeHead(416);
+          res.end();
+          return;
+        }
+        const partial = Boolean(m);
+        res.writeHead(partial ? 206 : 200, {
+          'content-type': 'video/mp4',
+          'accept-ranges': 'bytes',
+          'content-length': end - start + 1,
+          ...(partial ? { 'content-range': `bytes ${start}-${end}/${data.length}` } : {}),
+        });
+        if (req.method === 'HEAD') { res.end(); return; }
+        let pos = start;
+        const pump = () => {
+          if (pos > end) { res.end(); return; }
+          const chunk = data.subarray(pos, Math.min(pos + 4096, end + 1));
+          pos += chunk.length;
+          if (!res.write(chunk)) res.once('drain', () => setTimeout(pump, 250));
+          else setTimeout(pump, 250);
+        };
+        pump();
+      });
+      const port = await new Promise((resolve) => {
+        dlTestServer.listen(0, '127.0.0.1', () => resolve(dlTestServer.address().port));
+      });
+
+      const pauseStarted = await startDownload({ url: `http://127.0.0.1:${port}/pause.mp4`, title: 'Pause test', kind: 'file' });
+      let beforePause = null;
+      for (let i = 0; i < 100; i += 1) {
+        await sleep(200);
+        const ev = dlEvents.get(pauseStarted.id);
+        if (ev && ev.status === 'downloading') { beforePause = ev; break; }
+      }
+      const pauseResult = pauseDownload(pauseStarted.id);
+      let pausedEv = null;
+      for (let i = 0; i < 100; i += 1) {
+        await sleep(200);
+        const ev = dlEvents.get(pauseStarted.id);
+        if (ev && ev.status === 'paused') { pausedEv = ev; break; }
+      }
+      await sleep(250);
+      const pausedJob = downloads.get(pauseStarted.id);
+      let jobRecord = null;
+      try {
+        jobRecord = JSON.parse(fs.readFileSync(downloadJobsFile(), 'utf8')).find((j) => j.id === pauseStarted.id) || null;
+      } catch { /* ignore */ }
+      let partExists = false;
+      if (pausedJob) {
+        try {
+          const dir = jobDirFor(pausedJob);
+          partExists = fs.readdirSync(dir).some((name) => {
+            const full = path.join(dir, name);
+            return fs.statSync(full).isFile() && fs.statSync(full).size > 0;
+          });
+        } catch { /* ignore */ }
+      }
+      add('download.pause', Boolean(beforePause && pauseResult && pausedEv), {
+        before: beforePause && beforePause.status,
+        paused: pausedEv && pausedEv.status,
+        percent: pausedEv && pausedEv.percent,
+      });
+      add('download.paused-data', Boolean(partExists && pausedJob && pausedJob.status === 'paused'), { part: partExists });
+      add('download.persisted', Boolean(jobRecord && jobRecord.status === 'paused'), {
+        saved: Boolean(jobRecord),
+        status: jobRecord && jobRecord.status,
+      });
+
+      const resumeResult = await resumeDownload(pauseStarted.id);
+      let resumeEv = null;
+      for (let i = 0; i < 240; i += 1) {
+        await sleep(200);
+        const ev = dlEvents.get(pauseStarted.id);
+        if (ev && ['done', 'error', 'cancelled'].includes(ev.status)) { resumeEv = ev; break; }
+      }
+      let sameFile = false;
+      try {
+        if (resumeEv && resumeEv.path) {
+          sameFile = crypto.createHash('sha256').update(fs.readFileSync(resumeEv.path)).digest('hex')
+            === crypto.createHash('sha256').update(data).digest('hex');
+        }
+      } catch { /* ignore */ }
+      add('download.resume', Boolean(resumeResult && resumeResult.ok && resumeEv && resumeEv.status === 'done'), {
+        status: resumeEv && resumeEv.status,
+        file: resumeEv && resumeEv.filename,
+      });
+      add('download.resume-integrity', Boolean(sameFile), { same: sameFile });
+
+      const retryJob = await startDownload({ url: `http://127.0.0.1:${port}/retry.mp4`, title: 'Retry test', kind: 'file' });
+      const retries = [];
+      let retryFinal = null;
+      for (let i = 0; i < 300; i += 1) {
+        await sleep(200);
+        const ev = dlEvents.get(retryJob.id);
+        if (!ev) continue;
+        if (ev.status === 'retrying' && retries[retries.length - 1] !== ev.attempt) retries.push(ev.attempt);
+        if (['done', 'error', 'cancelled'].includes(ev.status)) { retryFinal = ev; break; }
+      }
+      add('download.auto-retry', retries.length >= 1 && Boolean(retryFinal && retryFinal.status === 'done'), {
+        retries,
+        status: retryFinal && retryFinal.status,
+      });
+    } catch (e) {
+      const detail = { error: String((e && e.message) || e).slice(0, 180) };
+      add('download.pause', false, detail);
+      add('download.paused-data', false, detail);
+      add('download.persisted', false, detail);
+      add('download.resume', false, detail);
+      add('download.resume-integrity', false, detail);
+      add('download.auto-retry', false, detail);
+    } finally {
+      try { if (dlTestServer && dlTestServer.closeAllConnections) dlTestServer.closeAllConnections(); } catch { /* ignore */ }
+      try { if (dlTestServer) dlTestServer.close(); } catch { /* ignore */ }
+      try { if (dlSample) await fsp.unlink(dlSample); } catch { /* ignore */ }
+    }
 
     await sleep(800);
     const entries = fs.readdirSync(auditDir);
@@ -2993,7 +3832,7 @@ async function runAudit() {
     /* ---------- 7) Player ---------- */
     const playerUrl = 'file://' + path.join(UI_DIR, 'player.html')
       + `?src=${encodeURIComponent(AUDIT_HLS)}&type=hls&ref=${encodeURIComponent('https://example.com/')}`
-      + `&title=${encodeURIComponent('test')}&t=${MEDIA_TOKEN}`;
+      + `&title=${encodeURIComponent('test')}&key=${encodeURIComponent(auditPlayerKey)}&t=${MEDIA_TOKEN}`;
     await view(playerUrl);
     await sleep(11000);
     let probe = {};
@@ -3010,6 +3849,41 @@ async function runAudit() {
     } catch (e) { probe = { error: String(e) }; }
     add('player.hls', probe.playing === true && probe.width > 0, probe);
     add('player.hls-seek', Number(probe.seekedTo) >= 290, { seekedTo: probe.seekedTo, duration: probe.duration });
+
+    /* ---------- 7a-1b) Player: subtitles - local file and menu ---------- */
+    let localSubs = {};
+    let localMenu = {};
+    try {
+      await guestWc().executeJavaScript(`(() => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(['1\\n00:00:01,000 --> 00:00:04,000\\nمرحباً بالعالم\\n\\n2\\n00:00:05,000 --> 00:00:08,000\\nSecond cue\\n'], 'arabic-test.srt', { type: 'application/x-subrip' }));
+        const input = document.getElementById('subs-file');
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`, true);
+      for (let i = 0; i < 20; i += 1) {
+        await sleep(200);
+        localSubs = await guestWc().executeJavaScript(`(() => {
+          const v = document.querySelector('video');
+          const track = v ? [...v.textTracks].find((t) => t.label === 'arabic test') : null;
+          return { found: Boolean(track), cues: track && track.cues ? track.cues.length : 0, mode: track && track.mode };
+        })()`);
+        if (localSubs.found && localSubs.cues >= 2) break;
+      }
+      await guestWc().executeJavaScript("document.getElementById('subs-btn').click(); true", true);
+      await sleep(350);
+      localMenu = await guestWc().executeJavaScript(`(() => ({
+        items: [...document.querySelectorAll('#subs-list .subs-item')].map((b) => b.textContent.trim()),
+        titles: [...document.querySelectorAll('#subs-list .subs-title')].map((e) => e.textContent),
+        open: !document.getElementById('subs-menu').classList.contains('hidden'),
+      }))()`);
+      await guestWc().executeJavaScript("document.getElementById('subs-btn').click(); true", true);
+    } catch (e) { localSubs = { error: String((e && e.message) || e) }; }
+    add('player.subtitle-local', Boolean(localSubs.found && localSubs.cues >= 2 && localSubs.mode === 'showing'), localSubs);
+    add('player.subtitle-menu', Boolean(localMenu.open && localMenu.items.length >= 2
+      && localMenu.titles.length >= 1
+      && localMenu.items.some((text) => /arabic test/i.test(text))), localMenu);
 
     /* ---------- 7a-2) Player: fullscreen ---------- */
     let fullscreenProbe = {};
@@ -3062,11 +3936,131 @@ async function runAudit() {
       } catch { /* ignore */ }
     }
 
+    /* ---------- 7a-3) Player: resume playback position ---------- */
+    let beforeReloadTime = 0;
+    let positionResume = null;
+    try {
+      beforeReloadTime = Number(await guestWc().executeJavaScript(`(async () => {
+        const v = document.querySelector('video');
+        v.pause();
+        await new Promise((r) => setTimeout(r, 900));
+        return Math.round(v.currentTime);
+      })()`)) || 0;
+      await view(playerUrl);
+      let promptVisible = false;
+      for (let i = 0; i < 100; i += 1) {
+        await sleep(250);
+        try {
+          promptVisible = await guestWc().executeJavaScript("Boolean(document.getElementById('resume') && !document.getElementById('resume').classList.contains('hidden'))");
+        } catch { promptVisible = false; }
+        if (promptVisible) break;
+      }
+      let note = '';
+      if (promptVisible) note = await guestWc().executeJavaScript("document.getElementById('resume-note').textContent");
+      add('player.position-prompt', promptVisible === true && beforeReloadTime > 10, {
+        before: beforeReloadTime,
+        visible: promptVisible,
+        note,
+      });
+      if (promptVisible) {
+        await guestWc().executeJavaScript("document.getElementById('resume-go').click(); true", true);
+        await sleep(4000);
+        positionResume = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify((() => {
+          const v = document.querySelector('video');
+          return { paused: v.paused, time: Math.round(v.currentTime), promptHidden: document.getElementById('resume').classList.contains('hidden') };
+        })())`));
+      }
+      add('player.position-resume', Boolean(positionResume && positionResume.paused === false
+        && positionResume.time >= beforeReloadTime - 5 && positionResume.promptHidden), positionResume || {});
+      await guestWc().executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) v.pause(); return true; })()`).catch(() => {});
+      await sleep(700);
+      clearWatchPosition(auditPlayerKey);
+    } catch (e) {
+      const detail = { error: String((e && e.message) || e).slice(0, 160) };
+      add('player.position-prompt', false, detail);
+      add('player.position-resume', false, detail);
+    }
+
+    /* ---------- 7a-4) Player: subtitles from an HLS manifest ---------- */
+    let hlsSubtitles = {};
+    try {
+      const subtitlePlayer = 'file://' + path.join(UI_DIR, 'player.html')
+        + `?src=${encodeURIComponent(AUDIT_SUB_HLS)}&type=hls&ref=${encodeURIComponent('https://example.com/')}`
+        + `&title=${encodeURIComponent('Subtitle audit')}&key=${encodeURIComponent(auditSubKey)}&t=${MEDIA_TOKEN}`;
+      await view(subtitlePlayer);
+      let tracks = [];
+      for (let i = 0; i < 140; i += 1) {
+        await sleep(250);
+        try {
+          tracks = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify((() => {
+            const v = document.querySelector('video');
+            if (!v) return [];
+            return [...v.textTracks]
+              .filter((t) => t.kind === 'subtitles' || t.kind === 'captions')
+              .map((t) => ({ kind: t.kind, label: t.label, mode: t.mode, cues: t.cues ? t.cues.length : 0 }));
+          })())`));
+        } catch { tracks = []; }
+        if (tracks.some((t) => t.cues > 0)) break;
+      }
+      hlsSubtitles = { tracks };
+      add('player.hls-subtitles', tracks.length > 0 && tracks.some((t) => t.cues > 0), { tracks });
+      await guestWc().executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) v.pause(); return true; })()`).catch(() => {});
+      await sleep(500);
+      clearWatchPosition(auditSubKey);
+    } catch (e) {
+      add('player.hls-subtitles', false, { error: String((e && e.message) || e).slice(0, 160) });
+    }
+
+    /* ---------- 7a-5) Subtitles: collected from page requests ---------- */
+    let subPageServer = null;
+    try {
+      const http = require('node:http');
+      let subPagePort = 0;
+      subPageServer = http.createServer((req, res) => {
+        const reqUrl = new URL(req.url, 'http://127.0.0.1');
+        if (reqUrl.pathname === '/page.html') {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+          res.end('<!doctype html><title>Subtitle audit page</title><script>'
+            + "fetch('/subs/ar.vtt').catch(() => {});fetch('/subs/en.srt').catch(() => {});"
+            + '</script>');
+          return;
+        }
+        if (reqUrl.pathname === '/subs/ar.vtt') {
+          res.writeHead(200, { 'content-type': 'text/vtt; charset=utf-8' });
+          res.end('WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nمرحباً');
+          return;
+        }
+        if (reqUrl.pathname === '/subs/en.srt') {
+          res.writeHead(200, { 'content-type': 'application/x-subrip; charset=utf-8' });
+          res.end('1\n00:00:00,000 --> 00:00:02,000\nHello\n');
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      subPagePort = await new Promise((resolve) => {
+        subPageServer.listen(0, '127.0.0.1', () => resolve(subPageServer.address().port));
+      });
+      const page = `http://127.0.0.1:${subPagePort}/page.html`;
+      await view(page);
+      await sleep(1800);
+      const found = subtitlesForPage(page);
+      add('subs.page', found.length >= 2
+        && found.some((sub) => sub.lang === 'ar') && found.some((sub) => sub.lang === 'en'),
+      { count: found.length, langs: found.map((sub) => sub.lang), labels: found.map((sub) => sub.label) });
+    } catch (e) {
+      add('subs.page', false, { error: String((e && e.message) || e).slice(0, 160) });
+    } finally {
+      try { if (subPageServer && subPageServer.closeAllConnections) subPageServer.closeAllConnections(); } catch { /* ignore */ }
+      try { if (subPageServer) subPageServer.close(); } catch { /* ignore */ }
+    }
+
     /* ---------- 7b) Player: direct file ---------- */
     const playerFile = 'file://' + path.join(UI_DIR, 'player.html')
       + '?src=' + encodeURIComponent('https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_1MB.mp4')
       + '&type=file&ref=' + encodeURIComponent('https://test-videos.co.uk/')
-      + '&title=' + encodeURIComponent('Direct file') + '&t=' + MEDIA_TOKEN;
+      + '&title=' + encodeURIComponent('Direct file')
+      + '&key=' + encodeURIComponent(auditFileKey) + '&t=' + MEDIA_TOKEN;
     await view(playerFile);
     await sleep(7000);
     let fileProbe = {};
@@ -3080,6 +4074,11 @@ async function runAudit() {
       })()`);
     } catch (e) { fileProbe = { error: String(e) }; }
     add('player.file', fileProbe.ready >= 1 && fileProbe.width > 0 && fileProbe.seekedTo >= 5.5, fileProbe);
+    try {
+      await guestWc().executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) v.pause(); return true; })()`);
+      await sleep(500);
+      clearWatchPosition(auditFileKey);
+    } catch { /* ignore */ }
 
     /* ---------- 7c) Player: DASH shows a clear message ---------- */
     await view('file://' + path.join(UI_DIR, 'player.html')
@@ -3571,6 +4570,7 @@ if (!singleLock) {
     await prepareWidevine();
     installWidevine();
     loadSettings();
+    loadDownloadJobs();
     registerIpc();
     Menu.setApplicationMenu(null);
     app.setAboutPanelOptions({ applicationName: 'DAVE', applicationVersion: app.getVersion(), copyright: 'Copyright (C) 2026 DAVE contributors — bghub@balnaimi.com' });
@@ -3604,9 +4604,32 @@ if (!singleLock) {
 
   app.on('window-all-closed', () => {
     for (const job of downloads.values()) {
-      try { job.proc.kill('SIGTERM'); } catch { /* ignore */ }
-      try { fs.rmSync(path.join(settings.outputDir, `.bvtmp-${job.id}`), { recursive: true, force: true }); } catch { /* ignore */ }
+      if (job.cancelled) {
+        try { if (job.proc) job.proc.kill('SIGINT'); } catch { /* ignore */ }
+        removeJobDir(job);
+        reservedNames.delete(job.displayName);
+        downloads.delete(job.id);
+        continue;
+      }
+      if (job.retryTimer) {
+        clearTimeout(job.retryTimer);
+        job.retryTimer = null;
+      }
+      if (job.proc) {
+        job.pauseRequested = true;
+        try { job.proc.kill('SIGINT'); } catch { /* ignore */ }
+        job.status = 'paused';
+        job.updatedAt = Date.now();
+      } else if (job.launching) {
+        job.pauseRequested = true;
+        job.status = 'paused';
+        job.updatedAt = Date.now();
+      } else if (['starting', 'downloading', 'merging', 'resuming', 'retrying', 'pausing'].includes(job.status)) {
+        job.status = 'paused';
+        job.updatedAt = Date.now();
+      }
     }
+    writeDownloadJobsNow();
     if (process.platform !== 'darwin') app.quit();
   });
 
