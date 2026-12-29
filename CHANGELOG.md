@@ -4,6 +4,20 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.5.1] — 2026-12-29
+
+### Fixes
+- Fixed human-verification pages that kept returning to the challenge after the checkbox was
+  pressed. DAVE was presenting a rewritten Chrome identity to the page while the cross-origin
+  verification frame kept Electron's native identity; the mismatch made the challenge restart
+  instead of completing. The embedded browser now keeps Electron's native user agent, so the page
+  and its verification frame agree. This makes the browser recognizable as an embedded Electron
+  browser, while media fetching and downloads continue to use a standard Chrome user agent.
+- Added an audit check (`browser.native-ua`) that fails if the browsing user agent is rewritten
+  again.
+
+---
+
 ## [5.5.0] — 2026-12-29
 
 ### Features

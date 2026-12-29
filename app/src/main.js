@@ -43,6 +43,13 @@ const CHROME_UA =
   `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) ` +
   `Chrome/${process.versions.chrome} Safari/537.36`;
 
+// Browser pages intentionally keep Electron's native user agent. Rewriting it to
+// a plain Chrome UA makes Cloudflare Turnstile fail: the top-level page and the
+// cross-origin challenge frame then present different identities, and the
+// challenge can loop forever after the checkbox is pressed. CHROME_UA is still
+// used for non-browser fetches (media proxy, yt-dlp), where a Chrome string is
+// expected.
+
 const fileExists = (p) => { try { fs.accessSync(p); return true; } catch { return false; } };
 const YTDLP = fileExists(path.join(BIN_DIR, 'yt-dlp')) ? path.join(BIN_DIR, 'yt-dlp') : 'yt-dlp';
 const FFMPEG_DIR = fileExists(path.join(BIN_DIR, 'ffmpeg')) ? BIN_DIR : null;
@@ -1366,7 +1373,6 @@ function isCleanPlayerPage(url) {
 // Browser language is set in AppRun via LANGUAGE=ar:en (gives navigator.languages = ["ar","en"])
 function attachSniffer() {
   const ses = session.fromPartition(PARTITION);
-  ses.setUserAgent(CHROME_UA);
 
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     if (permission === 'fullscreen') {
@@ -2755,6 +2761,12 @@ async function runAudit() {
     let mediaReady = false;
     try { await fsp.access(path.join(BIN_DIR, 'yt-dlp'), fs.constants.X_OK); mediaReady = true; } catch { /* ignore */ }
     add('pkg.executable', mediaReady);
+
+    /* ---------- 1a) Browser user agent ---------- */
+    // Browsing must keep Electron's native UA: a rewritten Chrome UA makes
+    // Cloudflare Turnstile loop between the page and its challenge frame.
+    const browsingUa = session.fromPartition(PARTITION).getUserAgent();
+    add('browser.native-ua', /Electron\//.test(browsingUa) && browsingUa === app.userAgentFallback, { ua: browsingUa });
 
     /* ---------- 1b) Start page ---------- */
     await view('file://' + path.join(UI_DIR, 'start.html'));
