@@ -5072,6 +5072,143 @@ async function runAudit() {
     add('player.keyboard-jl', keyboardProbe.focused === true
       && keyboardProbe.afterJ <= Math.max(0, keyboardProbe.afterLeft - 8)
       && keyboardProbe.afterL >= keyboardProbe.afterJ + 6, keyboardProbe);
+
+    let focusButtonProbe = {};
+    try {
+      const guest = guestWc();
+      guest.focus();
+      await guest.executeJavaScript(`(() => {
+        const v = document.querySelector('video');
+        if (!v) return false;
+        v.pause();
+        v.currentTime = 2;
+        v.volume = 0.5;
+        window.__focusKeys = 0;
+        window.addEventListener('keydown', () => { window.__focusKeys += 1; }, true);
+        return true;
+      })()`);
+      const openMenus = JSON.parse(await guest.executeJavaScript(`JSON.stringify({
+        playback: !document.getElementById('playback-menu').classList.contains('hidden'),
+        subtitles: !document.getElementById('subs-menu').classList.contains('hidden'),
+      })`));
+      if (openMenus.playback || openMenus.subtitles) {
+        guest.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+        guest.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+        await sleep(250);
+        if (openMenus.playback && openMenus.subtitles) {
+          guest.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+          guest.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+          await sleep(250);
+        }
+      }
+      const videoRect = JSON.parse(await guest.executeJavaScript(
+        `JSON.stringify(document.querySelector('video').getBoundingClientRect().toJSON())`
+      ));
+      await guest.sendInputEvent({
+        type: 'mouseMove',
+        x: Math.round(videoRect.left + videoRect.width / 2),
+        y: Math.round(videoRect.top + videoRect.height / 2),
+      });
+      await sleep(350);
+      const buttonRect = JSON.parse(await guest.executeJavaScript(
+        `JSON.stringify(document.getElementById('playback-btn').getBoundingClientRect().toJSON())`
+      ));
+      const buttonX = Math.round(buttonRect.left + buttonRect.width / 2);
+      const buttonY = Math.round(buttonRect.top + buttonRect.height / 2);
+      await guest.sendInputEvent({ type: 'mouseMove', x: buttonX, y: buttonY });
+      await sleep(200);
+      await guest.sendInputEvent({ type: 'mouseDown', x: buttonX, y: buttonY, button: 'left', clickCount: 1 });
+      await guest.sendInputEvent({ type: 'mouseUp', x: buttonX, y: buttonY, button: 'left', clickCount: 1 });
+      await sleep(450);
+      focusButtonProbe.clicked = JSON.parse(await guest.executeJavaScript(`JSON.stringify({
+        activeId: document.activeElement ? document.activeElement.id : '',
+        activeTag: document.activeElement ? document.activeElement.tagName : '',
+        menuOpen: !document.getElementById('playback-menu').classList.contains('hidden'),
+        paused: document.querySelector('video').paused,
+        keys: window.__focusKeys,
+      })`));
+      guest.sendInputEvent({ type: 'keyDown', keyCode: 'Space' });
+      guest.sendInputEvent({ type: 'keyUp', keyCode: 'Space' });
+      await sleep(500);
+      focusButtonProbe.spaced = JSON.parse(await guest.executeJavaScript(`JSON.stringify({
+        menuOpen: !document.getElementById('playback-menu').classList.contains('hidden'),
+        paused: document.querySelector('video').paused,
+        keys: window.__focusKeys,
+      })`));
+      guest.sendInputEvent({ type: 'keyDown', keyCode: 'Space' });
+      guest.sendInputEvent({ type: 'keyUp', keyCode: 'Space' });
+      guest.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+      guest.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+      await sleep(350);
+      focusButtonProbe.closed = await guest.executeJavaScript(
+        "document.getElementById('playback-menu').classList.contains('hidden')"
+      );
+    } catch (e) { focusButtonProbe = { error: String(e && e.message || e) }; }
+    add('player.focus-mouse', Boolean(focusButtonProbe.clicked && focusButtonProbe.spaced)
+      && focusButtonProbe.clicked.menuOpen === true
+      && focusButtonProbe.clicked.activeTag === 'BODY'
+      && focusButtonProbe.clicked.activeId !== 'playback-btn'
+      && focusButtonProbe.spaced.menuOpen === true
+      && focusButtonProbe.spaced.paused === false
+      && focusButtonProbe.spaced.keys > focusButtonProbe.clicked.keys
+      && focusButtonProbe.closed === true, focusButtonProbe);
+
+    let focusNativeProbe = {};
+    try {
+      const guest = guestWc();
+      guest.focus();
+      const nativeInfo = JSON.parse(await guest.executeJavaScript(`(() => {
+        const v = document.querySelector('video');
+        if (!v) return JSON.stringify({ error: 'no video' });
+        v.pause();
+        v.currentTime = 1;
+        v.volume = 0.5;
+        window.__nativeKeys = 0;
+        window.addEventListener('keydown', () => { window.__nativeKeys += 1; }, true);
+        const r = v.getBoundingClientRect();
+        return JSON.stringify({ left: r.left, top: r.top, width: r.width, height: r.height, bottom: r.bottom });
+      })()`));
+      if (nativeInfo.error) throw new Error(nativeInfo.error);
+      await guest.sendInputEvent({
+        type: 'mouseMove',
+        x: Math.round(nativeInfo.left + nativeInfo.width * 0.7),
+        y: Math.round(nativeInfo.top + nativeInfo.height * 0.6),
+      });
+      await sleep(400);
+      const timelineX = Math.round(nativeInfo.left + nativeInfo.width * 0.3);
+      const timelineY = Math.round(nativeInfo.bottom - 16);
+      await guest.sendInputEvent({ type: 'mouseMove', x: timelineX, y: timelineY });
+      await sleep(350);
+      focusNativeProbe.before = JSON.parse(await guest.executeJavaScript(`JSON.stringify({
+        time: document.querySelector('video').currentTime,
+        paused: document.querySelector('video').paused,
+        keys: window.__nativeKeys,
+      })`));
+      await guest.sendInputEvent({ type: 'mouseDown', x: timelineX, y: timelineY, button: 'left', clickCount: 1 });
+      await guest.sendInputEvent({ type: 'mouseUp', x: timelineX, y: timelineY, button: 'left', clickCount: 1 });
+      await sleep(500);
+      focusNativeProbe.clicked = JSON.parse(await guest.executeJavaScript(`JSON.stringify({
+        activeTag: document.activeElement ? document.activeElement.tagName : '',
+        time: document.querySelector('video').currentTime,
+        paused: document.querySelector('video').paused,
+        keys: window.__nativeKeys,
+      })`));
+      guest.sendInputEvent({ type: 'keyDown', keyCode: 'Up' });
+      guest.sendInputEvent({ type: 'keyUp', keyCode: 'Up' });
+      await sleep(400);
+      focusNativeProbe.afterUp = JSON.parse(await guest.executeJavaScript(`JSON.stringify({
+        volume: document.querySelector('video').volume,
+        keys: window.__nativeKeys,
+        activeTag: document.activeElement ? document.activeElement.tagName : '',
+      })`));
+    } catch (e) { focusNativeProbe = { error: String(e && e.message || e) }; }
+    add('player.focus-native', Boolean(focusNativeProbe.before && focusNativeProbe.clicked && focusNativeProbe.afterUp)
+      && focusNativeProbe.clicked.activeTag !== 'VIDEO'
+      && focusNativeProbe.afterUp.activeTag !== 'VIDEO'
+      && Math.abs(focusNativeProbe.clicked.time - focusNativeProbe.before.time) > 0.4
+      && focusNativeProbe.afterUp.keys > focusNativeProbe.before.keys
+      && Math.abs(focusNativeProbe.afterUp.volume - 0.6) < 0.02, focusNativeProbe);
+
     try {
       await guestWc().executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) v.pause(); return true; })()`);
       await sleep(500);

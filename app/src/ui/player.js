@@ -1476,6 +1476,34 @@ function seekBy(delta) {
   } catch { /* ignore */ }
 }
 
+/* Clicking a control should not leave keyboard focus behind. Chromium's native
+   video controls keep the <video> focused and then consume Space and the arrow
+   keys before the page sees them, so drop mouse focus from the video. Focus
+   reached with Tab is kept for normal keyboard navigation. */
+let lastTabKeyAt = 0;
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab') lastTabKeyAt = Date.now();
+}, true);
+video.addEventListener('focus', () => {
+  if (Date.now() - lastTabKeyAt < 150) return;
+  setTimeout(() => {
+    if (document.activeElement === video) video.blur();
+  }, 0);
+});
+
+/* The same for the player's own controls: after a pointer click, return focus
+   to the page so the shortcuts work immediately. Keyboard activation keeps
+   focus for accessibility. */
+document.addEventListener('click', (e) => {
+  if (!e.isTrusted || e.button !== 0 || e.detail === 0) return;
+  const active = document.activeElement;
+  if (!active || active === document.body || typeof active.matches !== 'function') return;
+  if (!active.matches('button, a, summary, [role="button"]')) return;
+  setTimeout(() => {
+    if (document.activeElement === active) active.blur();
+  }, 0);
+});
+
 document.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const target = e.target;

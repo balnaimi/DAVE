@@ -120,7 +120,8 @@ and its persistence, picture-in-picture, media browser-identity and Chrome fallb
 clean-player fullscreen, subtitle discovery and local subtitle loading, resume playback positions,
 update checking and verified update downloads, browser user-agent stability, browsing history
 recording/search/removal, themed confirmation dialogs, automatic anti-adblock bypass with no allow-ads prompt, latest-link
-collapsing, player keyboard focus and seeking (including J/L), profile caching, smart link refresh,
+collapsing, player keyboard focus and seeking (including J/L), mouse-focused player buttons and native
+video controls, profile caching, smart link refresh,
 continue watching, per-video preferences, history privacy, GPU status, tabs, session saving and tab
 shortcuts, proxy security, cookies, downloads UI, recording + split,
 download history, settings persistence, and language switching (including the toolbar button).
@@ -245,6 +246,11 @@ works immediately: Space/K plays or pauses, Left/Right seeks five seconds, J/L s
 Up/Down changes volume, F toggles fullscreen, M mutes, and P toggles picture-in-picture. Modified
 shortcuts are ignored and seek targets are clamped to the media duration. The header shows the video's
 own title. Error messages keep the technical code and URL in a closed `<details>` element.
+
+Mouse clicks on the player's own buttons clear focus after the click, while keyboard activation keeps
+it. Focus on the native `<video>` controls is cleared too, unless it arrived from Tab. Chromium's native
+controls otherwise swallow Space and the arrow keys and keep a focus ring on the clicked control; the
+audit checks both the custom Playback button and a click on the native timeline.
 
 Refreshed HLS playlists whose normalized URL matches an existing visible card create a fresh card and
 hide the old one, so an expired URL is not reused while a fresh token is available. The audit covers

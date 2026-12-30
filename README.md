@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.13.1-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.13.2-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -191,7 +191,9 @@ recording, bookmarks, hardware acceleration, player shortcuts and troubleshootin
   from all pages and only includes positions that can actually be resumed.
 - The clean player takes keyboard focus as soon as it opens: **Space** or **K** plays/pauses, **Left**/**Right**
   seeks five seconds, **J**/**L** seeks ten seconds, **Up**/**Down** changes volume, **F** toggles
-  fullscreen, **M** mutes, and **P** toggles picture-in-picture.
+  fullscreen, **M** mutes, and **P** toggles picture-in-picture. Using the volume, timeline or a menu
+  with the mouse does not take over the keyboard, so these shortcuts keep working; **Tab** still moves
+  through the player controls.
 - In the video-links sidebar, the newest link for a page is marked **Latest** and earlier links from
   that page stay tucked under **Show earlier links**. When the same HLS playlist is detected again with
   a fresh token, its card uses the new token instead of leaving a stale copy. If the player reports an

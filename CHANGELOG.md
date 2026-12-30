@@ -4,6 +4,26 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.13.2] — 2026-12-30
+
+### Fixes
+- **Player shortcuts keep working after using the controls with the mouse.** Clicking the native
+  volume, timeline, play or fullscreen controls, or the player's Playback/Subtitles menus, no longer
+  leaves keyboard focus on that control. Space, the arrow keys, J/L, F, M and P keep working without
+  clicking the video again, and the focus outline no longer stays on the clicked control.
+- Mouse clicks on the player's own buttons clear focus after the click, while keyboard activation
+  (Tab and Enter/Space) keeps focus for accessibility. Focus reached with Tab on the native video
+  controls is kept, so keyboard navigation of those controls still works.
+- Updated the in-app guide, README, developer guide, website and Arabic text.
+
+### Tests
+- The audit now clicks the Playback button with the mouse and verifies that Space plays the video while
+  the menu stays open, and clicks the native video timeline and verifies that arrow keys reach the
+  player after focus is cleared. The installed build passes **132/132** checks and the UI test.
+- The UI test continues to pass with the new focus handling.
+
+---
+
 ## [5.13.1] — 2026-12-30
 
 ### Fixes
