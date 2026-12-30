@@ -427,6 +427,22 @@
       </div>
     </div>
 
+    <div id="confirm-modal" class="modal confirm hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+      <div class="modal-card confirm-card">
+        <div class="confirm-body">
+          <span class="confirm-icon" aria-hidden="true"><svg class="ic"><use href="#i-trash"/></svg></span>
+          <div class="confirm-copy">
+            <h2 id="confirm-title"></h2>
+            <p id="confirm-message" class="confirm-message"></p>
+          </div>
+        </div>
+        <div class="confirm-actions">
+          <button id="confirm-cancel" class="btn" type="button" data-i18n="common.cancel">Cancel</button>
+          <button id="confirm-accept" class="btn danger" type="button"></button>
+        </div>
+      </div>
+    </div>
+
     <div id="toast-wrap"></div>
   </div>
 

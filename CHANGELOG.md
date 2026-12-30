@@ -4,6 +4,26 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.11.1] — 2026-12-30
+
+### Fixes
+- Clearing browsing history now asks for confirmation in DAVE's own dark
+  dialog instead of the browser's light native prompt. The same themed dialog
+  is used when clearing bookmarks and when clearing cache and cookies.
+- The confirmation dialog has a Delete icon, a clear title and explanation,
+  **Cancel** and action buttons, supports Escape and an outside click, focuses
+  Cancel by default and returns focus when it closes. Global shortcuts are
+  ignored while it is open, and clearing browsing history leaves bookmarks,
+  downloads and cookies untouched.
+- Added English and Arabic wording for the confirmation dialog and explained
+  that clearing history does not affect bookmarks, downloads or cookies.
+- The audit suite now checks that the native `confirm()` prompt is not called,
+  the themed dialog opens as an `alertdialog`, Cancel and Escape close only the
+  prompt while keeping history, and confirming clears it. The installed build
+  passes **104/104** audit checks and the UI test.
+
+---
+
 ## [5.11.0] — 2026-12-30
 
 ### Features

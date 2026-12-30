@@ -79,6 +79,14 @@ const settingsModal = $('settings-modal');
 const historyModal = $('history-modal');
 const browseHistoryModal = $('browse-history-modal');
 const guideModal = $('guide-modal');
+const confirmModal = $('confirm-modal');
+const confirmTitle = $('confirm-title');
+const confirmMessage = $('confirm-message');
+const confirmCancel = $('confirm-cancel');
+const confirmAccept = $('confirm-accept');
+let confirmOpen = false;
+let confirmResolve = null;
+let confirmReturnFocus = null;
 let historyRecordTimer = null;
 
 /* ------------------------------- Helpers ------------------------------- */
@@ -144,6 +152,56 @@ function toast(message, type = '', options = {}) {
   setTimeout(remove, duration);
   return el;
 }
+
+/* --------------------------- Confirmation dialog --------------------------- */
+
+function setConfirmText(el, key) {
+  if (!el) return;
+  if (key) {
+    el.setAttribute('data-i18n', key);
+    el.textContent = t(key);
+  } else {
+    el.removeAttribute('data-i18n');
+    el.textContent = '';
+  }
+}
+
+/** Shows DAVE's themed confirmation dialog and resolves true only when accepted. */
+function confirmAction({ titleKey, messageKey, confirmKey } = {}) {
+  return new Promise((resolve) => {
+    if (confirmResolve) closeConfirm(false);
+    confirmOpen = true;
+    confirmResolve = resolve;
+    confirmReturnFocus = document.activeElement;
+    setConfirmText(confirmTitle, titleKey || 'common.confirm');
+    setConfirmText(confirmMessage, messageKey || '');
+    setConfirmText(confirmAccept, confirmKey || 'common.delete');
+    confirmModal.classList.remove('hidden');
+    setTimeout(() => {
+      if (confirmResolve) confirmCancel.focus();
+    }, 20);
+  });
+}
+
+function closeConfirm(accepted) {
+  if (!confirmResolve) return;
+  const resolve = confirmResolve;
+  confirmResolve = null;
+  confirmOpen = false;
+  confirmModal.classList.add('hidden');
+  const returnFocus = confirmReturnFocus;
+  confirmReturnFocus = null;
+  if (returnFocus && returnFocus.isConnected && typeof returnFocus.focus === 'function') {
+    try { returnFocus.focus(); } catch { /* ignore */ }
+  }
+  resolve(accepted === true);
+}
+
+confirmCancel.addEventListener('click', () => closeConfirm(false));
+confirmAccept.addEventListener('click', () => closeConfirm(true));
+confirmModal.addEventListener('click', (e) => {
+  if (e.target === confirmModal) closeConfirm(false);
+});
 
 /* ------------------------------- Navigation ------------------------------- */
 
@@ -1360,7 +1418,12 @@ $('bm-add-current').addEventListener('click', async () => {
 });
 $('bm-clear').addEventListener('click', async () => {
   if (!bookmarks.length) return;
-  if (!confirm(t('bookmarks.clearConfirm'))) return;
+  const confirmed = await confirmAction({
+    titleKey: 'bookmarks.clearConfirm',
+    messageKey: 'bookmarks.clearConfirmBody',
+    confirmKey: 'bookmarks.clear',
+  });
+  if (!confirmed) return;
   bookmarks = await api.clearBookmarks();
   renderBookmarksBar();
   renderBookmarkManager();
@@ -1480,6 +1543,7 @@ function closeBrowseHistory() {
 }
 
 function toggleBrowseHistory() {
+  if (confirmOpen) return;
   if (browseHistoryModal && !browseHistoryModal.classList.contains('hidden')) closeBrowseHistory();
   else openBrowseHistory();
 }
@@ -1490,7 +1554,12 @@ $('bh-done').addEventListener('click', closeBrowseHistory);
 bhSearch.addEventListener('input', renderBrowseHistory);
 bhClear.addEventListener('click', async () => {
   if (!pageHistoryEntries.length) return;
-  if (!confirm(t('pageHistory.clearConfirm'))) return;
+  const confirmed = await confirmAction({
+    titleKey: 'pageHistory.clearConfirm',
+    messageKey: 'pageHistory.clearConfirmBody',
+    confirmKey: 'pageHistory.clear',
+  });
+  if (!confirmed) return;
   const cleared = await api.clearPageHistory().catch(() => false);
   if (!cleared) return;
   pageHistoryEntries = [];
@@ -1997,7 +2066,14 @@ window.addEventListener('dave:language', () => {
 /* ------------------------------- Maintenance ------------------------------- */
 
 async function clearCache(withCookies) {
-  if (withCookies && !confirm(t('cache.cookiesConfirm'))) return;
+  if (withCookies) {
+    const confirmed = await confirmAction({
+      titleKey: 'settings.clearCookies',
+      messageKey: 'cache.cookiesConfirm',
+      confirmKey: 'common.continue',
+    });
+    if (!confirmed) return;
+  }
   const res = await api.clearCache({ cookies: withCookies });
   if (res && res.ok) {
     try { view.reloadIgnoringCache(); } catch { /* ignore */ }
@@ -2266,6 +2342,7 @@ function closeGuide() {
 }
 
 function toggleGuide() {
+  if (confirmOpen) return;
   if (guideModal && !guideModal.classList.contains('hidden')) closeGuide();
   else openGuide();
 }
@@ -2285,6 +2362,21 @@ api.onGuestCrashed(() => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if (confirmOpen) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeConfirm(false);
+    } else if (e.key === 'Tab') {
+      if (e.shiftKey && document.activeElement === confirmCancel) {
+        e.preventDefault();
+        confirmAccept.focus();
+      } else if (!e.shiftKey && document.activeElement === confirmAccept) {
+        e.preventDefault();
+        confirmCancel.focus();
+      }
+    }
+    return;
+  }
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'l') { e.preventDefault(); address.focus(); address.select(); }
   if (mod && e.key.toLowerCase() === 'r') { e.preventDefault(); api.allowNavigation(); view.reload(); }

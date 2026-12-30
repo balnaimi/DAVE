@@ -90,7 +90,7 @@ blocking, playback guard rules, the clean-watch label/controls, the in-app guide
 and its persistence, picture-in-picture, download pause/resume/persistence and automatic retry, HLS quality-variant dedupe,
 clean-player fullscreen, subtitle discovery and local subtitle loading, resume playback positions,
 update checking and verified update downloads, browser user-agent stability, browsing history
-recording/search/removal, automatic anti-adblock bypass with no allow-ads prompt, latest-link
+recording/search/removal, themed confirmation dialogs, automatic anti-adblock bypass with no allow-ads prompt, latest-link
 collapsing, player keyboard focus and seeking, proxy security, cookies, downloads UI, recording + split,
 download history, settings persistence, and language switching (including the toolbar button).
 
@@ -162,6 +162,13 @@ the main window and the embedded page.
 
 The audit snapshots the existing history, runs its browsing-history checks, and
 restores the snapshot before exit so test pages do not remain in the list.
+
+Destructive actions use the in-app `confirmAction` dialog in `renderer.js`
+instead of `window.confirm()`, so prompts keep DAVE's dark theme. It is an
+`alertdialog` that focuses Cancel, ignores global shortcuts, closes on Escape
+or an outside click, and restores focus when it closes. Clearing browsing
+history, clearing bookmarks, and clearing cache + cookies all use it. The audit
+stubs `window.confirm` to verify it is never called for clearing history.
 
 ## Anti-adblock bypass
 

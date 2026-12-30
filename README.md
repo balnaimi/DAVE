@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.11.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.11.1-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -191,7 +191,11 @@ links, browsing history, downloads, recording, bookmarks, player shortcuts and t
   the page title, address, and last-visit time. DAVE's own start page and clean player are not recorded.
 - Open history with the clock button in the toolbar or **Ctrl+H**. Search titles and addresses, click an
   entry to open it, remove single entries, or clear the whole list.
+- Clearing history asks for confirmation in a dark dialog that matches the rest of DAVE. Cancelling or
+  pressing **Esc** keeps the list; clearing it does not remove bookmarks, downloads or cookies.
 - Browsing history is stored only in your DAVE profile. It is not sent anywhere.
+
+<img src="docs/assets/confirm.png" width="900" alt="DAVE dark confirmation dialog for clearing browsing history" />
 
 ### Keyboard shortcuts
 

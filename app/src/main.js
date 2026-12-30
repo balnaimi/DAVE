@@ -5236,23 +5236,76 @@ async function runAudit() {
       add('browsing.remove', removeEntry && !removeProbe.hasB
         && !removeProbe.rows.some((title) => title === titleB), { clicked: removeEntry, ...removeProbe });
 
-      const clearProbe = await ui(`(async () => {
+      const confirmProbe = await ui(`(async () => {
         const original = window.confirm;
-        window.confirm = () => true;
+        let nativeCalls = 0;
+        window.confirm = () => { nativeCalls += 1; return false; };
         try {
           document.getElementById('bh-clear').click();
-          await new Promise((resolve) => setTimeout(resolve, 600));
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          const modal = document.getElementById('confirm-modal');
+          const card = modal.querySelector('.confirm-card');
+          const open = !modal.classList.contains('hidden');
+          const snapshot = {
+            open,
+            role: modal.getAttribute('role'),
+            titleKey: document.getElementById('confirm-title').getAttribute('data-i18n'),
+            message: document.getElementById('confirm-message').textContent,
+            acceptKey: document.getElementById('confirm-accept').getAttribute('data-i18n'),
+            accept: document.getElementById('confirm-accept').textContent,
+            cancel: document.getElementById('confirm-cancel').textContent,
+            themed: Boolean(card && getComputedStyle(card).backgroundImage.includes('gradient')),
+            historyOpen: !document.getElementById('browse-history-modal').classList.contains('hidden'),
+            focused: document.activeElement === document.getElementById('confirm-cancel'),
+          };
+          document.getElementById('confirm-cancel').click();
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          const afterCancel = {
+            closed: modal.classList.contains('hidden'),
+            historyOpen: !document.getElementById('browse-history-modal').classList.contains('hidden'),
+            total: (await window.blobVideo.pageHistory()).length,
+          };
+          document.getElementById('bh-clear').click();
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          const afterEscape = {
+            closed: modal.classList.contains('hidden'),
+            historyOpen: !document.getElementById('browse-history-modal').classList.contains('hidden'),
+          };
+          return { nativeCalls, ...snapshot, afterCancel, afterEscape };
         } finally {
           window.confirm = original;
         }
+      })()`);
+      add('browsing.confirm-dialog', confirmProbe.nativeCalls === 0
+        && confirmProbe.open === true && confirmProbe.role === 'alertdialog'
+        && confirmProbe.titleKey === 'pageHistory.clearConfirm'
+        && Boolean(confirmProbe.message) && confirmProbe.acceptKey === 'pageHistory.clear'
+        && Boolean(confirmProbe.accept) && confirmProbe.themed === true
+        && confirmProbe.historyOpen === true && confirmProbe.focused === true
+        && confirmProbe.afterCancel.closed === true && confirmProbe.afterCancel.historyOpen === true
+        && confirmProbe.afterCancel.total > 0
+        && confirmProbe.afterEscape.closed === true && confirmProbe.afterEscape.historyOpen === true,
+      confirmProbe);
+
+      const clearProbe = await ui(`(async () => {
+        document.getElementById('bh-clear').click();
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        const modalOpen = !document.getElementById('confirm-modal').classList.contains('hidden');
+        if (modalOpen) document.getElementById('confirm-accept').click();
+        await new Promise((resolve) => setTimeout(resolve, 700));
         const total = await window.blobVideo.pageHistory();
         return {
+          modalOpen,
+          modalClosed: document.getElementById('confirm-modal').classList.contains('hidden'),
           rows: document.querySelectorAll('#bh-list .bh-row').length,
           empty: Boolean(document.querySelector('#bh-list .bh-empty')),
           total: Array.isArray(total) ? total.length : -1,
         };
       })()`);
-      add('browsing.clear', clearProbe.rows === 0 && clearProbe.empty === true
+      add('browsing.clear', clearProbe.modalOpen === true && clearProbe.modalClosed === true
+        && clearProbe.rows === 0 && clearProbe.empty === true
         && clearProbe.total === 0, clearProbe);
     } catch (e) {
       add('browsing.error', false, { error: String((e && e.message) || e) });
@@ -5281,7 +5334,7 @@ async function runAudit() {
       });
       const bypassUrl = `http://127.0.0.1:${bypassPort}/anti-adblock`;
       await ui(`(() => {
-        for (const id of ['browse-history-modal', 'settings-modal', 'bookmarks-modal', 'history-modal', 'guide-modal']) {
+        for (const id of ['browse-history-modal', 'settings-modal', 'bookmarks-modal', 'history-modal', 'guide-modal', 'confirm-modal']) {
           const el = document.getElementById(id);
           if (el) el.classList.add('hidden');
         }
