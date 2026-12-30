@@ -33,6 +33,7 @@
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V5h6v2"/><path d="M6 7l1 12h10l1-12"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></symbol>
+    <symbol id="i-resume" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M10 8.5l5 3.5-5 3.5z"/></symbol>
     <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16"/><path d="M12 4c3 3 3 13 0 16"/><path d="M12 4c-3 3-3 13 0 16"/></symbol>
     <symbol id="i-error" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4"/><path d="M12 17h.01"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
@@ -76,6 +77,7 @@
         </select>
         <button id="btn-streams" class="chip" type="button" data-i18n-title="links.title"><svg class="ic"><use href="#i-list"/></svg><span data-i18n="links.button">Links</span><b id="stream-count">0</b></button>
         <button id="btn-language" class="chip lang" type="button" data-i18n-title="language.switchToAr"><svg class="ic"><use href="#i-globe"/></svg><b id="lang-code">EN</b></button>
+        <button id="btn-continue" class="icon-btn" type="button" data-i18n-title="continue.button" data-i18n-aria="continue.button"><svg class="ic"><use href="#i-resume"/></svg></button>
         <button id="btn-browse-history" class="icon-btn" type="button" data-i18n-title="pageHistory.button" data-i18n-aria="pageHistory.button"><svg class="ic"><use href="#i-clock"/></svg></button>
         <button id="btn-help" class="icon-btn" type="button" data-i18n-title="guide.button" data-i18n-aria="guide.button"><svg class="ic"><use href="#i-help"/></svg></button>
         <button id="btn-folder" class="icon-btn" type="button" data-i18n-title="folder.title" data-i18n-aria="folder.title"><svg class="ic"><use href="#i-folder"/></svg></button>
@@ -212,6 +214,36 @@
         </div>
 
         <div class="modal-section">
+          <span class="section-label" data-i18n="settings.performance">Performance</span>
+          <label class="field switch-field">
+            <span data-i18n="settings.hardwareAcceleration">Use hardware acceleration (GPU)</span>
+            <input id="hardware-acceleration" type="checkbox" />
+          </label>
+          <p class="field-hint" data-i18n="settings.hardwareHint">Uses the graphics card for page drawing and video decoding. Turn this off only if videos appear black or broken, then restart DAVE.</p>
+        </div>
+
+        <div class="modal-section">
+          <span class="section-label" data-i18n="settings.privacy">Privacy</span>
+          <label class="field switch-field">
+            <span data-i18n="settings.recordHistory">Save browsing history</span>
+            <input id="record-history" type="checkbox" />
+          </label>
+          <label class="field">
+            <span data-i18n="settings.historyRetention">Automatically delete browsing history</span>
+            <div class="row">
+              <select id="history-retention" class="dark-select">
+                <option value="0" data-i18n="settings.historyKeep">Keep until I clear it</option>
+                <option value="7" data-i18n="settings.history7">After 7 days</option>
+                <option value="30" data-i18n="settings.history30">After 30 days</option>
+                <option value="90" data-i18n="settings.history90">After 90 days</option>
+                <option value="365" data-i18n="settings.history365">After one year</option>
+              </select>
+            </div>
+          </label>
+          <p class="field-hint" data-i18n="settings.historyHint">Browsing history stays on this device and is never sent anywhere. Turning recording off keeps what is already saved; you can clear it from the history window.</p>
+        </div>
+
+        <div class="modal-section">
           <span class="section-label" data-i18n="settings.maintenance">Maintenance</span>
           <div class="row buttons-row">
             <button id="btn-clear-cache" class="btn" type="button" data-i18n="settings.clearCache">Clear cache</button>
@@ -241,6 +273,7 @@
           <div><span data-i18n="settings.version">Version</span><b id="about-version">—</b></div>
           <div><span data-i18n="settings.ytdlp">yt-dlp</span><b id="about-ytdlp">—</b></div>
           <div><span data-i18n="settings.ffmpeg">ffmpeg</span><b id="about-ffmpeg">—</b></div>
+          <div><span data-i18n="settings.gpuDecode">Hardware video decoding</span><b id="about-gpu">—</b></div>
           <div><span data-i18n="settings.license">License</span><b>GPL-3.0-or-later</b></div>
           <div><span data-i18n="settings.contact">Contact</span><b>bghub@balnaimi.com</b></div>
           <div><span data-i18n="settings.source">Source code</span><b>github.com/balnaimi/DAVE</b></div>
@@ -299,6 +332,20 @@
         <div id="bm-list" class="bm-list"></div>
         <div class="modal-foot">
           <button id="bm-done" class="btn" type="button" data-i18n="bookmarks.done">Done</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="continue-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="continue-title">
+      <div class="modal-card wide">
+        <div class="modal-head">
+          <h2 id="continue-title" data-i18n="continue.title">Continue watching</h2>
+          <button id="continue-close" class="icon-btn small" type="button" data-i18n-aria="common.close"><svg class="ic"><use href="#i-close"/></svg></button>
+        </div>
+        <div id="continue-list" class="continue-list" role="list"></div>
+        <div class="modal-foot">
+          <button id="continue-clear" class="ghost-btn" type="button" data-i18n="continue.clear">Clear list</button>
+          <button id="continue-done" class="btn primary" type="button" data-i18n="common.done">Done</button>
         </div>
       </div>
     </div>
@@ -398,6 +445,7 @@
               <tbody>
                 <tr><td><kbd data-i18n="guide.keySpace">Space</kbd></td><td data-i18n="guide.keyPlayPause">Play or pause (clean player)</td></tr>
                 <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td data-i18n="guide.keySeek">Seek 5 seconds (clean player)</td></tr>
+                <tr><td><kbd>J</kbd> <kbd>L</kbd></td><td data-i18n="guide.keySeek10">Seek 10 seconds (clean player)</td></tr>
                 <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td data-i18n="guide.keyVolume">Volume (clean player)</td></tr>
                 <tr><td><kbd>F</kbd></td><td data-i18n="guide.keyFullscreen">Fullscreen (clean player)</td></tr>
                 <tr><td><kbd>M</kbd></td><td data-i18n="guide.keyMute">Mute (clean player)</td></tr>
@@ -416,6 +464,7 @@
               <li data-i18n="guide.trouble2">Clean player failed? Try another quality, reload the page, or use Download. Some protected videos are not supported.</li>
               <li data-i18n="guide.trouble3">A pop-up was blocked? Press Open in the notification if it was intentional. You can also type the address in the address bar.</li>
               <li data-i18n="guide.trouble4">Change the interface language with the EN/AR button in the toolbar.</li>
+              <li data-i18n="guide.trouble5">Videos appear black or broken? Turn off Use hardware acceleration (GPU) in Settings → Performance, then restart DAVE.</li>
             </ul>
           </section>
 

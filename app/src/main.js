@@ -54,6 +54,11 @@ const fileExists = (p) => { try { fs.accessSync(p); return true; } catch { retur
 const YTDLP = fileExists(path.join(BIN_DIR, 'yt-dlp')) ? path.join(BIN_DIR, 'yt-dlp') : 'yt-dlp';
 const FFMPEG_DIR = fileExists(path.join(BIN_DIR, 'ffmpeg')) ? BIN_DIR : null;
 
+// Remember which request profile worked for a server so every HLS segment does
+// not repeat the same failed identity/referer attempts.
+const MEDIA_PROFILE_CACHE_MAX = 200;
+const mediaProfileCache = new Map();
+
 // Duration of an audio/video file (in seconds) via ffmpeg
 function mediaDurationSync(file) {
   return new Promise((resolve) => {
@@ -136,7 +141,7 @@ let mainWindow = null;
 let settings = {
   outputDir: '', quality: 'best', autoSniff: true, adblock: true, lang: 'en',
   autoCleanPlayer: false, autoCleanExcluded: [], blockedHosts: [], updateCheck: true,
-  playbackRate: 1,
+  playbackRate: 1, recordHistory: true, historyRetentionDays: 0, hardwareAcceleration: true,
 };
 
 // Popups, off-site navigations and redirects are blocked while a page has video.
@@ -278,9 +283,24 @@ function loadSettings() {
   settings.blockedHosts = cleanHostList(settings.blockedHosts, MAX_BLOCKED_HOSTS);
   settings.playbackRate = PLAYBACK_RATES.includes(Number(settings.playbackRate))
     ? Number(settings.playbackRate) : 1;
+  settings.recordHistory = settings.recordHistory !== false;
+  settings.historyRetentionDays = HISTORY_RETENTION_OPTIONS.includes(Number(settings.historyRetentionDays))
+    ? Number(settings.historyRetentionDays) : 0;
+  settings.hardwareAcceleration = settings.hardwareAcceleration !== false;
   delete settings.adblockAllowedSites;
   adblockState.enabled = settings.adblock !== false;
   try { fs.mkdirSync(settings.outputDir, { recursive: true }); } catch { /* ignore */ }
+}
+
+/**
+ * Reads the acceleration preference before Electron starts its GPU process.
+ * app.disableHardwareAcceleration() only works before the ready event.
+ */
+function startupHardwareAcceleration() {
+  try {
+    const early = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
+    return early && early.hardwareAcceleration !== false;
+  } catch { return true; }
 }
 
 function saveSettings() {
@@ -305,7 +325,24 @@ function writeHistory(list) {
 
 const browseHistoryFile = () => path.join(app.getPath('userData'), 'browsing-history.json');
 const MAX_BROWSE_HISTORY = 1000;
+const HISTORY_RETENTION_OPTIONS = [0, 7, 30, 90, 365];
 let browseHistoryCache = null;
+
+function browseHistoryRetentionMs() {
+  const days = Number(settings.historyRetentionDays) || 0;
+  return days > 0 ? days * 24 * 60 * 60 * 1000 : 0;
+}
+
+function pruneBrowseHistory() {
+  const maxAge = browseHistoryRetentionMs();
+  browseHistoryCache = null;
+  if (!maxAge) {
+    readBrowseHistory();
+    return false;
+  }
+  readBrowseHistory();
+  return true;
+}
 
 function normalizeBrowseUrl(value) {
   try {
@@ -333,11 +370,18 @@ function readBrowseHistory() {
   if (!Array.isArray(rows)) rows = [];
   const seen = new Set();
   const clean = [];
+  const maxAge = browseHistoryRetentionMs();
+  const cutoff = maxAge ? Date.now() - maxAge : 0;
+  let dropped = false;
   for (const item of rows) {
     const url = normalizeBrowseUrl(item && item.url);
     if (!url || seen.has(url)) continue;
     const visitedAt = Number(item && item.visitedAt);
     if (!Number.isFinite(visitedAt) || visitedAt <= 0) continue;
+    if (cutoff && visitedAt < cutoff) {
+      dropped = true;
+      continue;
+    }
     seen.add(url);
     clean.push({
       url,
@@ -347,6 +391,7 @@ function readBrowseHistory() {
   }
   clean.sort((a, b) => b.visitedAt - a.visitedAt);
   browseHistoryCache = clean.slice(0, MAX_BROWSE_HISTORY);
+  if (dropped) writeBrowseHistory(browseHistoryCache);
   return browseHistoryCache;
 }
 
@@ -361,6 +406,7 @@ function writeBrowseHistory(list) {
 }
 
 function addBrowseHistory(rawUrl, rawTitle) {
+  if (!settings.recordHistory) return false;
   const url = normalizeBrowseUrl(rawUrl);
   if (!url) return false;
   const list = readBrowseHistory();
@@ -561,12 +607,42 @@ function getWatchPosition(key) {
   return { time: Number(value.time) || 0, duration: Number(value.duration) || 0, at: Number(value.at) || 0 };
 }
 
-function setWatchPosition(key, time, duration) {
+function setWatchPosition(key, time, duration, meta = null) {
   if (!key) return false;
   const t = Number(time);
   const d = Number(duration);
   if (!Number.isFinite(t) || !Number.isFinite(d) || t < 1 || d < 1) return false;
-  loadWatchPositions()[watchPositionId(key)] = { time: Math.round(t * 100) / 100, duration: Math.round(d * 100) / 100, at: Date.now() };
+  const positions = loadWatchPositions();
+  const id = watchPositionId(key);
+  const previous = positions[id] || {};
+  const next = {
+    time: Math.round(t * 100) / 100,
+    duration: Math.round(d * 100) / 100,
+    at: Date.now(),
+  };
+  for (const field of ['page', 'title', 'src', 'ref', 'type']) {
+    const incoming = meta && meta[field];
+    if (incoming !== undefined || previous[field] !== undefined) {
+      if (incoming !== undefined) {
+        if (field === 'title') {
+          const title = String(incoming || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+          if (title) next.title = title;
+        } else if (field === 'type') {
+          if (['hls', 'dash', 'file'].includes(String(incoming))) next.type = String(incoming);
+        } else {
+          try {
+            const parsed = new URL(String(incoming || ''));
+            if (/^(https?|file):$/i.test(parsed.protocol)) {
+              next[field] = parsed.href.slice(0, field === 'src' ? 4000 : 2000);
+            }
+          } catch { /* ignore invalid URL metadata */ }
+        }
+      }
+      if (next[field] === undefined && previous[field] !== undefined) next[field] = previous[field];
+    }
+  }
+  next.key = String(key).slice(0, 4000);
+  positions[id] = next;
   writeWatchPositions();
   return true;
 }
@@ -578,6 +654,161 @@ function clearWatchPosition(key) {
   if (!positions[id]) return false;
   delete positions[id];
   writeWatchPositions();
+  return true;
+}
+
+function listWatchPositions() {
+  const positions = loadWatchPositions();
+  const out = [];
+  for (const [id, value] of Object.entries(positions)) {
+    if (!value || !value.key || !value.src) continue;
+    const time = Number(value.time) || 0;
+    const duration = Number(value.duration) || 0;
+    if (!(time > 0) || !(duration > 0)) continue;
+    // Keep the list in sync with the player: only positions that the player
+    // would actually resume are useful here.
+    if (time < 10 || duration - time < 10) continue;
+    let host = '';
+    try { host = new URL(value.page || value.ref || value.src).hostname.replace(/^www\./, ''); } catch { /* ignore */ }
+    out.push({
+      id,
+      key: value.key,
+      title: value.title || host || '',
+      pageUrl: value.page || '',
+      streamUrl: value.src,
+      type: value.type || 'file',
+      ref: value.ref || '',
+      time,
+      duration,
+      progress: Math.max(0, Math.min(1, time / duration)),
+      at: Number(value.at) || 0,
+    });
+  }
+  return out.sort((a, b) => (b.at || 0) - (a.at || 0));
+}
+
+function removeWatchPositionById(id) {
+  if (!id) return false;
+  const positions = loadWatchPositions();
+  if (!positions[id]) return false;
+  delete positions[id];
+  writeWatchPositions();
+  return true;
+}
+
+function clearAllWatchPositions() {
+  watchPositions = {};
+  writeWatchPositions();
+  return true;
+}
+
+/* ======================== Per-video player preferences ======================== */
+
+const playerPrefsFile = () => path.join(app.getPath('userData'), 'player-prefs.json');
+const MAX_PLAYER_PREFS = 500;
+const PLAYER_PREFS_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
+let playerPrefs = null;
+
+function cleanAudioPref(value) {
+  if (!value || typeof value !== 'object') return null;
+  const language = String(value.language || '').trim().slice(0, 40);
+  const label = String(value.label || '').trim().slice(0, 100);
+  const roles = Array.isArray(value.roles)
+    ? value.roles.map((role) => String(role || '').trim().slice(0, 40)).filter(Boolean).slice(0, 6)
+    : [];
+  const channels = Number(value.channelsCount);
+  if (!language && !label && !roles.length) return null;
+  const out = { language, label, roles };
+  if (Number.isFinite(channels) && channels > 0) out.channelsCount = channels;
+  return out;
+}
+
+function cleanSubtitlePref(value) {
+  if (!value || typeof value !== 'object') return null;
+  if (String(value.mode || '') === 'off') return { mode: 'off' };
+  if (String(value.mode || '') !== 'on') return null;
+  const label = String(value.label || '').trim().slice(0, 100);
+  const language = String(value.language || '').trim().slice(0, 20);
+  const kind = String(value.kind || '').trim().slice(0, 20);
+  let url = '';
+  try {
+    const parsed = new URL(String(value.url || ''));
+    if (/^https?:$/i.test(parsed.protocol)) url = parsed.href.slice(0, 2000);
+  } catch { /* no URL */ }
+  if (!label && !language && !url) return null;
+  return { mode: 'on', label, language, kind, url };
+}
+
+function loadPlayerPrefs() {
+  if (playerPrefs) return playerPrefs;
+  let data = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(playerPrefsFile(), 'utf8'));
+    if (parsed && typeof parsed === 'object') data = parsed;
+  } catch { /* first use */ }
+  const now = Date.now();
+  for (const [id, value] of Object.entries(data)) {
+    const at = Number(value && value.at);
+    const audio = cleanAudioPref(value && value.audio);
+    const subtitle = cleanSubtitlePref(value && value.subtitle);
+    if (!Number.isFinite(at) || now - at > PLAYER_PREFS_MAX_AGE_MS || (!audio && !subtitle)) {
+      delete data[id];
+      continue;
+    }
+    const next = { at };
+    if (audio) next.audio = audio;
+    if (subtitle) next.subtitle = subtitle;
+    data[id] = next;
+  }
+  playerPrefs = data;
+  return playerPrefs;
+}
+
+function writePlayerPrefs() {
+  if (!playerPrefs) return;
+  try {
+    const entries = Object.entries(playerPrefs)
+      .sort((a, b) => (Number(b[1] && b[1].at) || 0) - (Number(a[1] && a[1].at) || 0))
+      .slice(0, MAX_PLAYER_PREFS);
+    playerPrefs = Object.fromEntries(entries);
+    fs.mkdirSync(path.dirname(playerPrefsFile()), { recursive: true });
+    fs.writeFileSync(playerPrefsFile(), JSON.stringify(playerPrefs, null, 2));
+  } catch { /* ignore */ }
+}
+
+function getPlayerPrefs(key) {
+  if (!key) return null;
+  const value = loadPlayerPrefs()[watchPositionId(key)];
+  if (!value) return null;
+  return {
+    ...(value.audio ? { audio: value.audio } : {}),
+    ...(value.subtitle ? { subtitle: value.subtitle } : {}),
+  };
+}
+
+function setPlayerPrefs(key, patch = {}) {
+  if (!key || !patch || typeof patch !== 'object') return false;
+  const prefs = loadPlayerPrefs();
+  const id = watchPositionId(key);
+  const current = prefs[id] || {};
+  let audio = current.audio || null;
+  let subtitle = current.subtitle || null;
+  let changed = false;
+  if (Object.prototype.hasOwnProperty.call(patch, 'audio')) {
+    audio = cleanAudioPref(patch.audio);
+    changed = true;
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'subtitle')) {
+    subtitle = cleanSubtitlePref(patch.subtitle);
+    changed = true;
+  }
+  if (!changed) return false;
+  if (!audio && !subtitle) {
+    delete prefs[id];
+  } else {
+    prefs[id] = { at: Date.now(), ...(audio ? { audio } : {}), ...(subtitle ? { subtitle } : {}) };
+  }
+  writePlayerPrefs();
   return true;
 }
 
@@ -1121,14 +1352,17 @@ async function fetchPlaylistText(url, referer) {
     try { return browsing.getUserAgent(); } catch { return ''; }
   })();
   const profiles = mediaHeaderProfiles(base, referer, browserUA);
+  const cacheKey = mediaProfileCacheKey(url, referer, browserUA);
 
-  for (const headers of profiles) {
+  for (const item of orderMediaProfiles(cacheKey, profiles)) {
+    const headers = item.headers;
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 8000);
       const res = await ses.fetch(url, { headers, redirect: 'follow', signal: controller.signal });
       clearTimeout(timer);
       if (res.ok) {
+        rememberMediaProfile(cacheKey, item.index);
         const text = await res.text();
         return text.length > 400000 ? text.slice(0, 400000) : text;
       }
@@ -1172,6 +1406,33 @@ function mediaHeaderProfiles(baseHeaders, referer, browserUA) {
     profiles.push(headers);
   }
   return profiles;
+}
+
+function mediaProfileCacheKey(url, referer, browserUA) {
+  try {
+    return `${new URL(url).origin}\n${String(referer || '')}\n${String(browserUA || '')}`;
+  } catch {
+    return '';
+  }
+}
+
+function orderMediaProfiles(cacheKey, profiles) {
+  const items = profiles.map((headers, index) => ({ headers, index }));
+  const cached = cacheKey ? mediaProfileCache.get(cacheKey) : undefined;
+  if (Number.isInteger(cached)) {
+    const at = items.findIndex((item) => item.index === cached);
+    if (at > 0) items.unshift(items.splice(at, 1)[0]);
+  }
+  return items;
+}
+
+function rememberMediaProfile(cacheKey, index) {
+  if (!cacheKey || !Number.isInteger(index)) return;
+  if (mediaProfileCache.has(cacheKey)) mediaProfileCache.delete(cacheKey);
+  mediaProfileCache.set(cacheKey, index);
+  while (mediaProfileCache.size > MEDIA_PROFILE_CACHE_MAX) {
+    mediaProfileCache.delete(mediaProfileCache.keys().next().value);
+  }
 }
 
 /** Detects whether a URL is a quality manifest and hides its child variants */
@@ -1430,7 +1691,23 @@ function attachMediaProxy(ses) {
         position: getWatchPosition(key),
         subtitles: subtitlesForPage(page),
         playbackRate: settings.playbackRate,
+        preferences: getPlayerPrefs(key),
       });
+    }
+
+    // Per-video audio/subtitle choices from the clean player
+    if (url.host === 'prefs') {
+      if (request.method !== 'POST') return protocolJson({ ok: false }, 405);
+      let body = null;
+      try { body = await request.json(); } catch { /* invalid body */ }
+      if (!body || typeof body !== 'object') return protocolJson({ ok: false }, 400);
+      const key = String(body.key || '');
+      if (!key) return protocolJson({ ok: false }, 400);
+      const patch = {};
+      if (Object.prototype.hasOwnProperty.call(body, 'audio')) patch.audio = body.audio;
+      if (Object.prototype.hasOwnProperty.call(body, 'subtitle')) patch.subtitle = body.subtitle;
+      const ok = setPlayerPrefs(key, patch);
+      return protocolJson({ ok }, ok ? 200 : 400);
     }
 
     // Playback speed chosen in the clean player
@@ -1440,6 +1717,26 @@ function attachMediaProxy(ses) {
       settings.playbackRate = rate;
       saveSettings();
       return protocolJson({ ok: true, playbackRate: rate });
+    }
+
+    // Ask the browser window to reload the source page so the site generates
+    // a fresh signed link, then resume the clean player at the saved position.
+    if (url.host === 'refresh') {
+      const page = String(url.searchParams.get('page') || '');
+      if (!/^https?:\/\//i.test(page) || page.length > 8192) return protocolJson({ ok: false }, 400);
+      if (!mainWindow || mainWindow.isDestroyed()) return protocolJson({ ok: false }, 503);
+      const payload = {
+        page,
+        key: String(url.searchParams.get('key') || ''),
+        title: String(url.searchParams.get('title') || ''),
+        src: String(url.searchParams.get('src') || ''),
+        ref: String(url.searchParams.get('ref') || ''),
+        type: String(url.searchParams.get('type') || ''),
+        position: Number(url.searchParams.get('position')) || 0,
+      };
+      mainWindow.webContents.send('player:refresh', payload);
+      logPlayer(`REFRESH_REQUEST page=${safeHost(page)} type=${payload.type}`);
+      return protocolJson({ ok: true });
     }
 
     // Playback progress written by the clean player
@@ -1452,7 +1749,14 @@ function attachMediaProxy(ses) {
       }
       const time = Number(url.searchParams.get('p'));
       const duration = Number(url.searchParams.get('d'));
-      const ok = setWatchPosition(key, time, duration);
+      const meta = {
+        page: url.searchParams.get('page') || '',
+        title: url.searchParams.get('title') || '',
+        src: url.searchParams.get('src') || '',
+        ref: url.searchParams.get('ref') || '',
+        type: url.searchParams.get('type') || '',
+      };
+      const ok = setWatchPosition(key, time, duration, meta);
       return protocolJson({ ok }, ok ? 200 : 400);
     }
 
@@ -1482,16 +1786,19 @@ function attachMediaProxy(ses) {
     const browserUA = String(request.headers.get('user-agent') || '').trim()
       || (() => { try { return ses.getUserAgent(); } catch { return ''; } })();
     const profiles = mediaHeaderProfiles(baseHeaders, referer, browserUA);
+    const cacheKey = mediaProfileCacheKey(target, referer, browserUA);
+    const orderedProfiles = orderMediaProfiles(cacheKey, profiles);
 
     let lastError = null;
     let lastResponse = null;
 
-    for (let i = 0; i < profiles.length; i += 1) {
+    for (let i = 0; i < orderedProfiles.length; i += 1) {
+      const { headers, index } = orderedProfiles[i];
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 25000);
       const init = {
         method: request.method,
-        headers: profiles[i],
+        headers,
         redirect: 'follow',
         signal: controller.signal,
       };
@@ -1505,15 +1812,16 @@ function attachMediaProxy(ses) {
         clearTimeout(timer);
 
         const retriable = upstream.status === 401 || upstream.status === 403 || upstream.status >= 500;
-        if (retriable && i < profiles.length - 1) {
+        if (retriable && i < orderedProfiles.length - 1) {
           lastResponse = upstream;
           let hostPath = target;
           try { const t = new URL(target); hostPath = t.host + t.pathname; } catch { /* ignore */ }
-          logPlayer(`PROXY_STATUS profile=${i} status=${upstream.status} url=${hostPath}`);
+          logPlayer(`PROXY_STATUS profile=${index} status=${upstream.status} url=${hostPath}`);
           continue; // try the lighter profile
         }
 
-        if (process.env.BV_DEBUG === '1' && i > 0) console.log('PROXY_PROFILE', i, upstream.status, target.slice(0, 70));
+        if (upstream.ok) rememberMediaProfile(cacheKey, index);
+        if (process.env.BV_DEBUG === '1' && index > 0) console.log('PROXY_PROFILE', index, upstream.status, target.slice(0, 70));
 
         const outHeaders = new Headers();
         for (const [key, value] of upstream.headers) outHeaders.set(key, value);
@@ -1524,7 +1832,7 @@ function attachMediaProxy(ses) {
         lastError = e;
         let hostPath = target;
         try { const t = new URL(target); hostPath = t.host + t.pathname; } catch { /* ignore */ }
-        logPlayer(`PROXY_FAIL profile=${i} url=${hostPath} err=${String(e && e.message)}`);
+        logPlayer(`PROXY_FAIL profile=${index} url=${hostPath} err=${String(e && e.message)}`);
         if (process.env.BV_DEBUG === '1') console.log('PROXY_FAIL', i, String(e && e.message), target.slice(0, 70));
       }
     }
@@ -2980,6 +3288,15 @@ function registerIpc() {
   });
 
   ipcMain.handle('player:token', () => MEDIA_TOKEN);
+  ipcMain.handle('watch:list', () => listWatchPositions());
+  ipcMain.handle('watch:remove', (_e, id) => {
+    removeWatchPositionById(String(id || ''));
+    return listWatchPositions();
+  });
+  ipcMain.handle('watch:clear', () => {
+    clearAllWatchPositions();
+    return [];
+  });
 
   /* ------------------------------ Maintenance / cache ------------------------------ */
 
@@ -3137,6 +3454,12 @@ function registerIpc() {
     ffmpeg: FFMPEG_DIR ? path.join(FFMPEG_DIR, 'ffmpeg') : 'ffmpeg (system)',
     version: app.getVersion(),
     bundled: fileExists(path.join(BIN_DIR, 'yt-dlp')),
+    gpu: (() => {
+      try {
+        const status = app.getGPUFeatureStatus();
+        return { videoDecode: status.video_decode, compositing: status.gpu_compositing };
+      } catch { return null; }
+    })(),
   }));
 
   ipcMain.handle('settings:set', (_e, patch) => {
@@ -3162,8 +3485,20 @@ function registerIpc() {
         settings.recordFormat = patch.recordFormat;
       }
       if (typeof patch.updateCheck === 'boolean') settings.updateCheck = patch.updateCheck;
+      if (typeof patch.recordHistory === 'boolean') {
+        settings.recordHistory = patch.recordHistory;
+      }
+      if (HISTORY_RETENTION_OPTIONS.includes(Number(patch.historyRetentionDays))) {
+        settings.historyRetentionDays = Number(patch.historyRetentionDays);
+      }
+      if (typeof patch.hardwareAcceleration === 'boolean') {
+        settings.hardwareAcceleration = patch.hardwareAcceleration;
+      }
       if (patch.lang === 'ar' || patch.lang === 'en') settings.lang = patch.lang;
       saveSettings();
+      if (Object.prototype.hasOwnProperty.call(patch, 'historyRetentionDays')) {
+        pruneBrowseHistory();
+      }
       try { fs.mkdirSync(settings.outputDir, { recursive: true }); } catch { /* ignore */ }
     }
     return true;
@@ -3487,6 +3822,60 @@ async function runUiTest() {
   const formatBack = await ui(`window.blobVideo.getSettings().then(s => s.recordFormat === ${JSON.stringify(formatBefore)})`);
   const formatOk = formatSaved === true && formatBack === true;
 
+  await ui("document.getElementById('btn-settings').click()");
+  await sleep(650);
+  const settingsUi = JSON.parse(await ui(`window.blobVideo.getSettings().then((s) => JSON.stringify({
+    recordHistory: s.recordHistory,
+    historyRetentionDays: s.historyRetentionDays,
+    hardwareAcceleration: s.hardwareAcceleration,
+    domRecord: document.getElementById('record-history').checked,
+    domRetention: document.getElementById('history-retention').value,
+    domHardware: document.getElementById('hardware-acceleration').checked,
+    gpu: s.gpu ? s.gpu.videoDecode : '',
+    aboutGpu: document.getElementById('about-gpu').textContent,
+  }))`));
+  const recBefore = settingsUi.recordHistory !== false;
+  const daysBefore = Number(settingsUi.historyRetentionDays) || 0;
+  const hwBefore = settingsUi.hardwareAcceleration !== false;
+  await ui("document.getElementById('record-history').click()");
+  await sleep(450);
+  const recAfter = await ui("window.blobVideo.getSettings().then((s) => s.recordHistory)");
+  await ui("document.getElementById('record-history').click()");
+  await sleep(450);
+  const recBack = await ui("window.blobVideo.getSettings().then((s) => s.recordHistory)");
+  const recOk = settingsUi.domRecord === recBefore && recAfter === !recBefore && recBack === recBefore;
+  const daysTest = daysBefore === 30 ? 7 : 30;
+  await ui(`(() => {
+    const s = document.getElementById('history-retention');
+    s.value = '${daysTest}';
+    s.dispatchEvent(new Event('change'));
+    return true;
+  })()`);
+  await sleep(450);
+  const daysAfter = await ui("window.blobVideo.getSettings().then((s) => s.historyRetentionDays)");
+  await ui(`(() => {
+    const s = document.getElementById('history-retention');
+    s.value = '${daysBefore}';
+    s.dispatchEvent(new Event('change'));
+    return true;
+  })()`);
+  await sleep(450);
+  const daysBack = await ui("window.blobVideo.getSettings().then((s) => s.historyRetentionDays)");
+  const retentionOk = settingsUi.domRetention === String(daysBefore)
+    && daysAfter === daysTest && daysBack === daysBefore;
+  await ui("document.getElementById('hardware-acceleration').click()");
+  await sleep(450);
+  const hwAfter = await ui("window.blobVideo.getSettings().then((s) => s.hardwareAcceleration)");
+  await ui("document.getElementById('hardware-acceleration').click()");
+  await sleep(450);
+  const hwBack = await ui("window.blobVideo.getSettings().then((s) => s.hardwareAcceleration)");
+  const hardwareOk = settingsUi.domHardware === hwBefore
+    && hwAfter === !hwBefore && hwBack === hwBefore
+    && Boolean(settingsUi.gpu) && settingsUi.aboutGpu !== '—';
+  const settingsOk = recOk && retentionOk && hardwareOk;
+  await ui("document.getElementById('settings-done').click(); true");
+  await sleep(200);
+
   const hasCard = await ui("Boolean(document.querySelector('.card'))");
   const watchOk = hasCard ? await ui(`(async () => {
     const btn = document.querySelector('.card .btn.watch');
@@ -3500,8 +3889,9 @@ async function runUiTest() {
   const sidebarOk = await ui("Boolean(document.getElementById('sidebar') && document.getElementById('stream-list') && document.getElementById('dl-list'))");
 
   console.log('UI_RESULT:' + JSON.stringify({
-    ok: mid === !before && after === before && watchOk === true && cacheOk === true && sidebarOk === true && splitOk === true && formatOk === true,
+    ok: mid === !before && after === before && watchOk === true && cacheOk === true && sidebarOk === true && splitOk === true && formatOk === true && settingsOk === true,
     before, mid, after, watchOk, cacheOk, sidebarOk, splitOk, formatOk, formatBefore, formatSaved, formatBack, splitBefore, splitMid, splitAfter, splitMidSaved, splitAfterSaved,
+    settingsOk, recOk, retentionOk, hardwareOk, settingsUi, recAfter, recBack, daysAfter, daysBack, hwAfter, hwBack,
   }));
   app.exit(0);
 }
@@ -4260,6 +4650,66 @@ async function runAudit() {
       }
       hlsSubtitles = { tracks };
       add('player.hls-subtitles', tracks.length > 0 && tracks.some((t) => t.cues > 0), { tracks });
+      try {
+        await guestWc().executeJavaScript(
+          "(() => { const b = document.getElementById('subs-btn'); if (b) b.click(); return true; })()", true
+        );
+        await sleep(400);
+        await guestWc().executeJavaScript(
+          "(() => { const item = document.querySelector('#subs-list .subs-item'); if (item) item.click(); return true; })()", true
+        );
+        let storedSubtitlePref = null;
+        for (let i = 0; i < 30; i += 1) {
+          await sleep(150);
+          storedSubtitlePref = getPlayerPrefs(auditSubKey);
+          if (storedSubtitlePref && storedSubtitlePref.subtitle
+            && storedSubtitlePref.subtitle.mode === 'off') break;
+        }
+        await view(subtitlePlayer);
+        let offTracks = [];
+        for (let i = 0; i < 140; i += 1) {
+          await sleep(250);
+          try {
+            offTracks = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify((() => {
+              const v = document.querySelector('video');
+              if (!v) return [];
+              return [...v.textTracks]
+                .filter((track) => track.kind === 'subtitles' || track.kind === 'captions')
+                .map((track) => ({
+                  label: track.label,
+                  mode: track.mode,
+                  cues: track.cues ? track.cues.length : 0,
+                }));
+            })())`));
+          } catch { offTracks = []; }
+          if (Array.isArray(offTracks) && offTracks.some((track) => track.cues > 0)) break;
+        }
+        await sleep(1500);
+        if (Array.isArray(offTracks) && offTracks.length) {
+          try {
+            offTracks = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify((() => {
+              const v = document.querySelector('video');
+              if (!v) return [];
+              return [...v.textTracks]
+                .filter((track) => track.kind === 'subtitles' || track.kind === 'captions')
+                .map((track) => ({
+                  label: track.label,
+                  mode: track.mode,
+                  cues: track.cues ? track.cues.length : 0,
+                }));
+            })())`));
+          } catch { /* keep previous probe */ }
+        }
+        add('player.subtitle-pref', Boolean(storedSubtitlePref && storedSubtitlePref.subtitle
+          && storedSubtitlePref.subtitle.mode === 'off')
+          && Array.isArray(offTracks) && offTracks.length > 0
+          && offTracks.every((track) => track.mode !== 'showing'),
+        { stored: storedSubtitlePref, tracks: offTracks });
+      } catch (e) {
+        add('player.subtitle-pref', false, { error: String((e && e.message) || e).slice(0, 160) });
+      } finally {
+        try { setPlayerPrefs(auditSubKey, { subtitle: null }); } catch { /* ignore */ }
+      }
       await guestWc().executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) v.pause(); return true; })()`).catch(() => {});
       await sleep(500);
       clearWatchPosition(auditSubKey);
@@ -4332,6 +4782,19 @@ async function runAudit() {
       })()`);
     } catch (e) { fileProbe = { error: String(e) }; }
     add('player.file', fileProbe.ready >= 1 && fileProbe.width > 0 && fileProbe.seekedTo >= 5.5, fileProbe);
+    let titleProbe = {};
+    try {
+      titleProbe = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify({
+        title: document.getElementById('title').textContent,
+        documentTitle: document.title,
+        localized: document.getElementById('title').hasAttribute('data-i18n'),
+        hint: document.getElementById('hint').textContent,
+      })`));
+    } catch (e) { titleProbe = { error: String((e && e.message) || e) }; }
+    add('player.title', titleProbe.title === 'Direct file'
+      && String(titleProbe.documentTitle).includes('Direct file')
+      && titleProbe.localized === false
+      && String(titleProbe.hint).includes('J/L'), titleProbe);
     let keyboardProbe = {};
     try {
       keyboardProbe = await guestWc().executeJavaScript(`(async () => {
@@ -4356,11 +4819,26 @@ async function runAudit() {
         keyboardProbe.afterLeft = await guest.executeJavaScript(
           'Math.round(document.querySelector("video").currentTime * 10) / 10'
         );
+        guest.sendInputEvent({ type: 'keyDown', keyCode: 'J' });
+        guest.sendInputEvent({ type: 'keyUp', keyCode: 'J' });
+        await sleep(400);
+        keyboardProbe.afterJ = await guest.executeJavaScript(
+          'Math.round(document.querySelector("video").currentTime * 10) / 10'
+        );
+        guest.sendInputEvent({ type: 'keyDown', keyCode: 'L' });
+        guest.sendInputEvent({ type: 'keyUp', keyCode: 'L' });
+        await sleep(400);
+        keyboardProbe.afterL = await guest.executeJavaScript(
+          'Math.round(document.querySelector("video").currentTime * 10) / 10'
+        );
       }
     } catch (e) { keyboardProbe = { error: String(e && e.message || e) }; }
     add('player.keyboard', keyboardProbe.focused === true
       && keyboardProbe.afterRight >= keyboardProbe.before + 4
       && keyboardProbe.afterLeft <= keyboardProbe.afterRight - 4, keyboardProbe);
+    add('player.keyboard-jl', keyboardProbe.focused === true
+      && keyboardProbe.afterJ <= Math.max(0, keyboardProbe.afterLeft - 8)
+      && keyboardProbe.afterL >= keyboardProbe.afterJ + 6, keyboardProbe);
     try {
       await guestWc().executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) v.pause(); return true; })()`);
       await sleep(500);
@@ -4576,6 +5054,39 @@ async function runAudit() {
         if (!controlDone.has(name)) control(name, false, { error: 'control test did not run' });
       }
 
+      try {
+        clearWatchPosition(dashKey);
+        await view(dashPlayer);
+        let audioRestore = {};
+        for (let i = 0; i < 100; i += 1) {
+          await sleep(250);
+          try {
+            audioRestore = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify((() => {
+              let tracks = [];
+              try { tracks = shakaPlayer ? (shakaPlayer.getAudioTracks() || []) : []; } catch (e) { tracks = []; }
+              const v = document.querySelector('video');
+              return {
+                ready: v ? v.readyState : -1,
+                active: tracks.filter((track) => track.active).map((track) => String(track.language || '')),
+                error: document.getElementById('msg').classList.contains('show')
+                  ? document.getElementById('msg-title').textContent : '',
+              };
+            })())`));
+          } catch (e) { audioRestore = { error: String((e && e.message) || e).slice(0, 160) }; }
+          if (Array.isArray(audioRestore.active) && audioRestore.active.includes('ar')) break;
+          if (audioRestore.error) break;
+        }
+        const storedAudio = getPlayerPrefs(dashKey);
+        add('player.audio-pref', Boolean(storedAudio && storedAudio.audio
+          && storedAudio.audio.language === 'ar')
+          && Array.isArray(audioRestore.active) && audioRestore.active.includes('ar'), {
+          stored: storedAudio,
+          restored: audioRestore,
+        });
+      } catch (e) {
+        add('player.audio-pref', false, { error: String((e && e.message) || e).slice(0, 160) });
+      }
+
       await guestWc().executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) v.pause(); return true; })()`).catch(() => {});
       await sleep(500);
       clearWatchPosition(dashKey);
@@ -4586,6 +5097,7 @@ async function runAudit() {
       try { if (dashServer) dashServer.close(); } catch { /* ignore */ }
       settings.playbackRate = originalDashRate;
       saveSettings();
+      try { setPlayerPrefs(dashKey, { audio: null }); } catch { /* ignore */ }
     }
 
     /* ---------- 7c-2) Player: HLS TS segments disguised with a BMP header ---------- */
@@ -4666,6 +5178,7 @@ async function runAudit() {
       const http = require('node:http');
       const uaDir = path.join(APP_ROOT, 'test', 'hls-bmp');
       const seenPlaylistUa = { browser: [], chrome: [] };
+      const uaTraffic = { browser: [], chrome: [] };
       uaServer = http.createServer((req, res) => {
         const reqUrl = new URL(req.url, 'http://127.0.0.1');
         const parts = reqUrl.pathname.split('/').filter(Boolean);
@@ -4676,8 +5189,10 @@ async function runAudit() {
           res.end();
           return;
         }
+        const requestUa = String(req.headers['user-agent'] || '');
+        uaTraffic[mode].push({ name, ua: requestUa });
         if (name === 'playlist.m3u8') {
-          const ua = String(req.headers['user-agent'] || '');
+          const ua = requestUa;
           seenPlaylistUa[mode].push(ua);
           const expected = mode === 'browser' ? browsingUa : CHROME_UA;
           if (ua !== expected) {
@@ -4747,13 +5262,141 @@ async function runAudit() {
       add('player.ua-chrome-fallback', chromeProbe.playing === true && Number(chromeProbe.width) > 0
         && seenPlaylistUa.chrome.includes(CHROME_UA),
       { ...chromeProbe, sawChromeUa: seenPlaylistUa.chrome.includes(CHROME_UA), requests: seenPlaylistUa.chrome.length });
+      const firstChromeAt = uaTraffic.chrome.findIndex((item) => item.ua === CHROME_UA);
+      const cacheReused = firstChromeAt >= 0
+        && uaTraffic.chrome.slice(firstChromeAt).every((item) => item.ua === CHROME_UA);
+      add('player.profile-cache', chromeProbe.playing === true && cacheReused, {
+        firstChromeAt,
+        requests: uaTraffic.chrome.slice(0, 14).map((item) => item.name + ':' + (item.ua === CHROME_UA ? 'chrome' : 'other')),
+        total: uaTraffic.chrome.length,
+      });
     } catch (e) {
       const detail = { error: String((e && e.message) || e).slice(0, 160) };
       add('player.ua-browser', false, detail);
       add('player.ua-chrome-fallback', false, detail);
+      add('player.profile-cache', false, detail);
     } finally {
       try { if (uaServer && uaServer.closeAllConnections) uaServer.closeAllConnections(); } catch { /* ignore */ }
       try { if (uaServer) uaServer.close(); } catch { /* ignore */ }
+    }
+
+    /* ---------- 7c-2c) Player: Retry gets a fresh link from the source page ---------- */
+    let refreshServer = null;
+    const refreshKey = `audit-refresh-${auditStamp}`;
+    try {
+      const http = require('node:http');
+      const refreshHlsDir = path.join(APP_ROOT, 'test', 'hls-bmp');
+      let refreshPageHits = 0;
+      refreshServer = http.createServer((req, res) => {
+        const reqUrl = new URL(req.url, 'http://127.0.0.1');
+        if (reqUrl.pathname === '/refresh-page.html') {
+          refreshPageHits += 1;
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+          res.end('<!doctype html><html><head><meta charset="utf-8"><title>Refresh audit page</title></head>'
+            + '<body><script>fetch("/stream/playlist.m3u8").catch(function () {});</script></body></html>');
+          return;
+        }
+        if (reqUrl.pathname === '/expired.m3u8') {
+          res.writeHead(403, { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store' });
+          res.end('expired signed link');
+          return;
+        }
+        const streamName = /^\/stream\/(playlist\.m3u8|seg-\d{3})$/.exec(reqUrl.pathname);
+        if (streamName) {
+          let data;
+          try { data = fs.readFileSync(path.join(refreshHlsDir, streamName[1])); } catch {
+            res.writeHead(404);
+            res.end();
+            return;
+          }
+          res.writeHead(200, {
+            'content-type': streamName[1] === 'playlist.m3u8'
+              ? 'application/vnd.apple.mpegurl' : 'video/mp2t',
+            'content-length': data.length,
+            'cache-control': 'no-store',
+          });
+          res.end(data);
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      const refreshPort = await new Promise((resolve) => {
+        refreshServer.listen(0, '127.0.0.1', () => resolve(refreshServer.address().port));
+      });
+      const refreshBase = `http://127.0.0.1:${refreshPort}/`;
+      const refreshPageUrl = refreshBase + 'refresh-page.html';
+      const refreshOldSrc = refreshBase + 'expired.m3u8';
+      const refreshPlayer = 'file://' + path.join(UI_DIR, 'player.html')
+        + '?src=' + encodeURIComponent(refreshOldSrc)
+        + '&type=hls&ref=' + encodeURIComponent(refreshBase)
+        + '&page=' + encodeURIComponent(refreshPageUrl)
+        + '&title=' + encodeURIComponent('Refresh audit page')
+        + '&key=' + encodeURIComponent(refreshKey)
+        + '&t=' + MEDIA_TOKEN;
+      await view(refreshPlayer);
+      let refreshErrorShown = false;
+      let refreshButton = false;
+      for (let i = 0; i < 80; i += 1) {
+        await sleep(250);
+        try {
+          const state = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify({
+            error: document.getElementById('msg').classList.contains('show'),
+            button: Boolean(document.getElementById('msg-retry')),
+          })`));
+          refreshButton = refreshButton || state.button;
+          if (state.error) { refreshErrorShown = true; break; }
+        } catch { /* ignore */ }
+      }
+      if (!refreshButton) throw new Error('retry button not available');
+      await guestWc().executeJavaScript("document.getElementById('msg-retry').click(); true", true);
+      let refreshedUrl = '';
+      for (let i = 0; i < 160; i += 1) {
+        await sleep(250);
+        refreshedUrl = await ui("document.getElementById('view').getURL()");
+        if (String(refreshedUrl).includes('player.html') && String(refreshedUrl).includes('resume=1')) break;
+      }
+      let refreshedParams = null;
+      try { refreshedParams = new URL(refreshedUrl).searchParams; } catch { /* ignore */ }
+      let refreshedProbe = {};
+      for (let i = 0; i < 100; i += 1) {
+        await sleep(250);
+        try {
+          refreshedProbe = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify((() => {
+            const v = document.querySelector('video');
+            return {
+              playing: Boolean(v && !v.paused && v.currentTime > 0),
+              width: v ? v.videoWidth : 0,
+              title: document.getElementById('title') ? document.getElementById('title').textContent : '',
+              error: document.getElementById('msg').classList.contains('show')
+                ? document.getElementById('msg-title').textContent : '',
+            };
+          })())`));
+        } catch { /* ignore */ }
+        if (refreshedProbe.playing && refreshedProbe.width > 0) break;
+        if (refreshedProbe.error) break;
+      }
+      add('player.refresh-link', refreshPageHits >= 1 && Boolean(refreshedParams)
+        && String(refreshedUrl).includes('player.html')
+        && refreshedParams.get('resume') === '1'
+        && refreshedParams.get('key') === refreshKey
+        && refreshedParams.get('page') === refreshPageUrl
+        && refreshedParams.get('src') === refreshBase + 'stream/playlist.m3u8'
+        && refreshedProbe.title === 'Refresh audit page'
+        && refreshedProbe.playing === true, {
+        pageHits: refreshPageHits,
+        errorShown: refreshErrorShown,
+        url: refreshedUrl,
+        probe: refreshedProbe,
+      });
+      await guestWc().executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) v.pause(); return true; })()`).catch(() => {});
+      await sleep(400);
+    } catch (e) {
+      add('player.refresh-link', false, { error: String((e && e.message) || e).slice(0, 160) });
+    } finally {
+      try { clearWatchPosition(refreshKey); } catch { /* ignore */ }
+      try { if (refreshServer && refreshServer.closeAllConnections) refreshServer.closeAllConnections(); } catch { /* ignore */ }
+      try { if (refreshServer) refreshServer.close(); } catch { /* ignore */ }
     }
 
     /* ---------- 7c-3) Player: a 404 shows a message instead of a black screen ---------- */
@@ -4768,6 +5411,21 @@ async function runAudit() {
       );
     } catch { /* ignore */ }
     add('player.error-ui', String(errMsg).length > 0, { message: errMsg });
+    let errorUi = {};
+    try {
+      errorUi = JSON.parse(await guestWc().executeJavaScript(`JSON.stringify((() => {
+        const d = document.getElementById('msg-details');
+        return {
+          shown: document.getElementById('msg').classList.contains('show'),
+          tag: d ? d.tagName : '',
+          open: d ? d.open : null,
+          hidden: d ? d.classList.contains('hidden') : null,
+          detailLength: (document.getElementById('msg-url').textContent || '').length,
+        };
+      })())`));
+    } catch (e) { errorUi = { error: String((e && e.message) || e) }; }
+    add('player.error-details', errorUi.shown === true && errorUi.tag === 'DETAILS'
+      && errorUi.open === false && errorUi.hidden === false && errorUi.detailLength > 0, errorUi);
 
     /* ---------- 7d) Proxy protection ---------- */
     await view('file://' + path.join(APP_ROOT, 'test', 'ads.html'));
@@ -5188,6 +5846,45 @@ async function runAudit() {
     add('protection.settings-persist', persistedProtection.auto === true
       && persistedProtection.excluded === true && persistedProtection.blocked === true, persistedProtection);
 
+    const originalPrivacy = {
+      recordHistory: settings.recordHistory,
+      historyRetentionDays: settings.historyRetentionDays,
+      hardwareAcceleration: settings.hardwareAcceleration,
+    };
+    const testPrivacy = {
+      recordHistory: !originalPrivacy.recordHistory,
+      historyRetentionDays: originalPrivacy.historyRetentionDays === 30 ? 7 : 30,
+      hardwareAcceleration: !originalPrivacy.hardwareAcceleration,
+    };
+    settings.recordHistory = testPrivacy.recordHistory;
+    settings.historyRetentionDays = testPrivacy.historyRetentionDays;
+    settings.hardwareAcceleration = testPrivacy.hardwareAcceleration;
+    saveSettings();
+    let savedPrivacy = {};
+    try { savedPrivacy = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { /* ignore */ }
+    settings.recordHistory = originalPrivacy.recordHistory;
+    settings.historyRetentionDays = originalPrivacy.historyRetentionDays;
+    settings.hardwareAcceleration = originalPrivacy.hardwareAcceleration;
+    saveSettings();
+    add('settings.privacy-persist', savedPrivacy.recordHistory === testPrivacy.recordHistory
+      && savedPrivacy.historyRetentionDays === testPrivacy.historyRetentionDays
+      && savedPrivacy.hardwareAcceleration === testPrivacy.hardwareAcceleration
+      && typeof settings.recordHistory === 'boolean', {
+      recordHistory: savedPrivacy.recordHistory,
+      historyRetentionDays: savedPrivacy.historyRetentionDays,
+      hardwareAcceleration: savedPrivacy.hardwareAcceleration,
+    });
+    const gpuFeature = (() => {
+      try { return app.getGPUFeatureStatus(); } catch { return {}; }
+    })();
+    add('settings.gpu-api', typeof gpuFeature.video_decode === 'string'
+      && typeof gpuFeature.gpu_compositing === 'string'
+      && typeof settings.hardwareAcceleration === 'boolean', {
+      videoDecode: gpuFeature.video_decode,
+      compositing: gpuFeature.gpu_compositing,
+      accelerationSetting: settings.hardwareAcceleration,
+    });
+
     /* ---------- 9) Browsing history ---------- */
     let browseHistoryServer = null;
     try {
@@ -5429,11 +6126,212 @@ async function runAudit() {
       add('browsing.clear', clearProbe.modalOpen === true && clearProbe.modalClosed === true
         && clearProbe.rows === 0 && clearProbe.empty === true
         && clearProbe.total === 0, clearProbe);
+
+      /* ---------- 9b) Browsing history privacy ---------- */
+      const privacyBefore = {
+        recordHistory: settings.recordHistory,
+        historyRetentionDays: settings.historyRetentionDays,
+      };
+      try {
+        const privacyOnUrl = `https://privacy-on-${auditStamp}.example.test/page`;
+        const privacyOffUrl = `https://privacy-off-${auditStamp}.example.test/page`;
+        await ui("window.blobVideo.setSettings({ recordHistory: true })");
+        const wroteOn = addBrowseHistory(privacyOnUrl, 'Privacy audit on');
+        const shownOn = readBrowseHistory().some((entry) => entry.url === privacyOnUrl);
+        await ui("window.blobVideo.setSettings({ recordHistory: false })");
+        const wroteOff = addBrowseHistory(privacyOffUrl, 'Privacy audit off');
+        const shownOff = readBrowseHistory().some((entry) => entry.url === privacyOffUrl);
+        add('browsing.privacy-record', wroteOn === true && shownOn === true
+          && wroteOff === false && shownOff === false, {
+          wroteOn,
+          shownOn,
+          wroteOff,
+          shownOff,
+          recordHistory: settings.recordHistory,
+        });
+
+        const freshUrl = `https://privacy-fresh-${auditStamp}.example.test/page`;
+        const oldUrl = `https://privacy-old-${auditStamp}.example.test/page`;
+        const now = Date.now();
+        writeBrowseHistory([
+          { url: freshUrl, title: 'Privacy fresh', visitedAt: now - 2 * 24 * 60 * 60 * 1000 },
+          { url: oldUrl, title: 'Privacy old', visitedAt: now - 40 * 24 * 60 * 60 * 1000 },
+        ]);
+        await ui("window.blobVideo.setSettings({ historyRetentionDays: 30 })");
+        const pruned = readBrowseHistory();
+        const hasFresh = pruned.some((entry) => entry.url === freshUrl);
+        const hasOld = pruned.some((entry) => entry.url === oldUrl);
+        const storedSettings = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
+        add('browsing.privacy-retention', settings.historyRetentionDays === 30
+          && storedSettings.historyRetentionDays === 30 && hasFresh && !hasOld, {
+          setting: settings.historyRetentionDays,
+          stored: storedSettings.historyRetentionDays,
+          hasFresh,
+          hasOld,
+        });
+      } catch (e) {
+        add('browsing.privacy-record', false, { error: String((e && e.message) || e).slice(0, 160) });
+        add('browsing.privacy-retention', false, { error: String((e && e.message) || e).slice(0, 160) });
+      } finally {
+        try { await ui("window.blobVideo.setSettings({ recordHistory: true })"); } catch { /* ignore */ }
+        try { await ui(`window.blobVideo.setSettings({ recordHistory: ${Boolean(privacyBefore.recordHistory)}, historyRetentionDays: ${Number(privacyBefore.historyRetentionDays) || 0} })`); } catch { /* ignore */ }
+        try { writeBrowseHistory([]); } catch { /* ignore */ }
+      }
     } catch (e) {
       add('browsing.error', false, { error: String((e && e.message) || e) });
     } finally {
       try { if (browseHistoryServer && browseHistoryServer.closeAllConnections) browseHistoryServer.closeAllConnections(); } catch { /* ignore */ }
       try { if (browseHistoryServer) browseHistoryServer.close(); } catch { /* ignore */ }
+    }
+
+    /* ---------- 9c) Continue watching and per-video preferences ---------- */
+    const continueStamp = auditStamp;
+    const continueKeyA = `audit-continue-a-${continueStamp}`;
+    const continueKeyB = `audit-continue-b-${continueStamp}`;
+    const continueTitleA = `Continue audit A ${continueStamp}`;
+    const continueTitleB = `Continue audit B ${continueStamp}`;
+    const continuePageA = `https://continue-a-${continueStamp}.example.test/watch`;
+    const continuePageB = `https://continue-b-${continueStamp}.example.test/watch`;
+    const continueSrcA = `https://cdn.example.test/continue-a-${continueStamp}.mp4`;
+    const continueSrcB = `https://cdn.example.test/continue-b-${continueStamp}.mp4`;
+    let continueIdA = '';
+    let continueIdB = '';
+    try {
+      setWatchPosition(continueKeyA, 42, 120, {
+        page: continuePageA,
+        title: continueTitleA,
+        src: continueSrcA,
+        ref: continuePageA,
+        type: 'file',
+      });
+      setWatchPosition(continueKeyB, 75, 150, {
+        page: continuePageB,
+        title: continueTitleB,
+        src: continueSrcB,
+        ref: continuePageB,
+        type: 'hls',
+      });
+      const continueMainList = listWatchPositions();
+      const foundA = continueMainList.find((entry) => entry.key === continueKeyA);
+      const foundB = continueMainList.find((entry) => entry.key === continueKeyB);
+      continueIdA = foundA ? foundA.id : '';
+      continueIdB = foundB ? foundB.id : '';
+      const continueApi = JSON.parse(await ui(
+        "window.blobVideo.watchList().then((list) => JSON.stringify(list))"
+      ));
+      const apiA = continueApi.find((entry) => entry.key === continueKeyA);
+      const apiB = continueApi.find((entry) => entry.key === continueKeyB);
+      add('continue.list', Boolean(foundA && foundB && apiA && apiB
+        && apiA.title === continueTitleA && apiA.pageUrl === continuePageA
+        && apiA.streamUrl === continueSrcA && apiA.type === 'file'
+        && apiA.ref === continuePageA && apiA.time === 42 && apiA.duration === 120
+        && Math.abs(apiA.progress - 42 / 120) < 0.01
+        && apiB.title === continueTitleB && apiB.type === 'hls'), {
+        mainA: Boolean(foundA),
+        mainB: Boolean(foundB),
+        apiA,
+        apiB,
+      });
+
+      const listVisible = await ui("document.getElementById('btn-continue') !== null");
+      await ui("document.getElementById('btn-continue').click(); true");
+      await sleep(700);
+      const modalProbe = JSON.parse(await ui(`JSON.stringify((() => {
+        const modal = document.getElementById('continue-modal');
+        const rows = [...document.querySelectorAll('#continue-list .continue-item')];
+        const rowA = rows.find((row) => row.querySelector('.continue-title')
+          && row.querySelector('.continue-title').textContent === ${JSON.stringify(continueTitleA)});
+        const rowB = rows.find((row) => row.querySelector('.continue-title')
+          && row.querySelector('.continue-title').textContent === ${JSON.stringify(continueTitleB)});
+        return {
+          open: Boolean(modal && !modal.classList.contains('hidden')),
+          rowA: Boolean(rowA),
+          rowB: Boolean(rowB),
+          progressA: rowA && rowA.querySelector('.continue-bar')
+            ? rowA.querySelector('.continue-bar').getAttribute('aria-valuenow') : '',
+          role: modal ? modal.getAttribute('role') : '',
+        };
+      })())`));
+      add('continue.modal', listVisible === true && Boolean(modalProbe.open && modalProbe.rowA && modalProbe.rowB
+        && modalProbe.progressA === '35' && modalProbe.role === 'dialog'), modalProbe);
+
+      const removeClicked = await ui(`(() => {
+        const rows = [...document.querySelectorAll('#continue-list .continue-item')];
+        const row = rows.find((node) => node.querySelector('.continue-title')
+          && node.querySelector('.continue-title').textContent === ${JSON.stringify(continueTitleA)});
+        if (!row) return false;
+        row.querySelector('.continue-remove').click();
+        return true;
+      })()`);
+      await sleep(600);
+      const afterRemove = JSON.parse(await ui(`window.blobVideo.watchList().then((list) => JSON.stringify({
+        hasA: list.some((entry) => entry.key === ${JSON.stringify(continueKeyA)}),
+        hasB: list.some((entry) => entry.key === ${JSON.stringify(continueKeyB)}),
+        titles: [...document.querySelectorAll('#continue-list .continue-title')].map((node) => node.textContent),
+      }))`));
+      add('continue.remove', removeClicked === true && afterRemove.hasA === false
+        && afterRemove.hasB === true
+        && !afterRemove.titles.includes(continueTitleA), { removeClicked, ...afterRemove });
+
+      const resumeClicked = await ui(`(() => {
+        const rows = [...document.querySelectorAll('#continue-list .continue-item')];
+        const row = rows.find((node) => node.querySelector('.continue-title')
+          && node.querySelector('.continue-title').textContent === ${JSON.stringify(continueTitleB)});
+        if (!row) return false;
+        row.querySelector('.continue-go').click();
+        return true;
+      })()`);
+      await sleep(900);
+      const openedUrl = await ui("document.getElementById('view').getURL()");
+      let openedParams = null;
+      try { openedParams = new URL(openedUrl).searchParams; } catch { /* ignore */ }
+      add('continue.open', resumeClicked === true
+        && String(openedUrl).includes('player.html')
+        && openedParams && openedParams.get('key') === continueKeyB
+        && openedParams.get('resume') === '1'
+        && openedParams.get('page') === continuePageB
+        && openedParams.get('src') === continueSrcB
+        && openedParams.get('title') === continueTitleB, { resumeClicked, url: openedUrl });
+
+      /* Protocol round-trip: the clean player stores audio/subtitle choices by key */
+      const prefsKey = `audit-prefs-${continueStamp}`;
+      let prefsRound = {};
+      try {
+        prefsRound = JSON.parse(await guestWc().executeJavaScript(`(async () => {
+          const post = await fetch('bvmedia://prefs/?t=' + ${JSON.stringify(MEDIA_TOKEN)}, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              key: ${JSON.stringify(prefsKey)},
+              audio: { language: 'ar', label: 'Arabic', roles: ['main'] },
+              subtitle: { mode: 'off' },
+            }),
+          });
+          const metaQuery = new URLSearchParams({
+            t: ${JSON.stringify(MEDIA_TOKEN)},
+            key: ${JSON.stringify(prefsKey)},
+          });
+          const meta = await (await fetch('bvmedia://meta/?' + metaQuery.toString())).json();
+          return JSON.stringify({ status: post.status, prefs: meta.preferences });
+        })()`));
+      } catch (e) {
+        prefsRound = { error: String((e && e.message) || e).slice(0, 160) };
+      } finally {
+        try { setPlayerPrefs(prefsKey, { audio: null, subtitle: null }); } catch { /* ignore */ }
+      }
+      add('prefs.roundtrip', prefsRound.status === 200
+        && Boolean(prefsRound.prefs && prefsRound.prefs.audio && prefsRound.prefs.subtitle)
+        && prefsRound.prefs.audio.language === 'ar'
+        && Array.isArray(prefsRound.prefs.audio.roles)
+        && prefsRound.prefs.audio.roles[0] === 'main'
+        && prefsRound.prefs.subtitle.mode === 'off', prefsRound);
+    } catch (e) {
+      for (const name of ['continue.list', 'continue.modal', 'continue.remove', 'continue.open', 'prefs.roundtrip']) {
+        if (!results.some((result) => result.name === name)) add(name, false, { error: String((e && e.message) || e).slice(0, 160) });
+      }
+    } finally {
+      try { if (continueIdA) removeWatchPositionById(continueIdA); } catch { /* ignore */ }
+      try { if (continueIdB) removeWatchPositionById(continueIdB); } catch { /* ignore */ }
     }
 
     /* ---------- 10) Anti-adblock bypass and newest-link UI ---------- */
@@ -5614,6 +6512,12 @@ async function runInfo() {
     filters: fileExists(path.join(FILTERS_DIR, 'easylist.txt')),
     adblocker: (() => { try { require.resolve('@ghostery/adblocker'); return true; } catch { return false; } })(),
     outputDir: settings.outputDir,
+    gpu: (() => {
+      try {
+        const status = app.getGPUFeatureStatus();
+        return { videoDecode: status.video_decode, compositing: status.gpu_compositing };
+      } catch { return null; }
+    })(),
   }));
   app.exit(0);
 }
@@ -5628,7 +6532,15 @@ async function runSmoke() {
       'Boolean(document.querySelector("webview") && document.querySelector("#stream-list"))'
     );
   } catch { /* ignore */ }
-  console.log('SMOKE_RESULT:' + JSON.stringify({ ok }));
+  const gpu = (() => {
+    try { return app.getGPUFeatureStatus(); } catch { return {}; }
+  })();
+  console.log('SMOKE_RESULT:' + JSON.stringify({
+    ok,
+    gpuVideoDecode: gpu.video_decode,
+    gpuCompositing: gpu.gpu_compositing,
+    hardwareAcceleration: settings.hardwareAcceleration,
+  }));
   app.exit(ok ? 0 : 1);
 }
 
@@ -5646,6 +6558,7 @@ if (!singleLock) {
   });
 
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+  if (!startupHardwareAcceleration()) app.disableHardwareAcceleration();
 
   app.whenReady().then(async () => {
     try { app.setDesktopName('dave.desktop'); } catch { /* ignore */ }

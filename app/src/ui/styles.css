@@ -484,5 +484,33 @@ input[type="checkbox"]:checked::after { inset-inline-end: 21px; background: #fff
 .bh-remove:hover { color: #fca5a5; background: rgba(248, 113, 113, .12); border-color: rgba(248, 113, 113, .25); }
 .bh-empty { padding: 22px 12px; color: #64748b; font-size: 12px; text-align: center; line-height: 1.8; }
 
+/* continue watching */
+.continue-list { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow-y: auto; }
+.continue-item {
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+  background: #0d1420; border: 1px solid var(--line-soft); border-radius: 11px;
+}
+.continue-item:hover { border-color: #223449; background: #0f1725; }
+.continue-icon {
+  flex: 0 0 auto; width: 34px; height: 34px; display: grid; place-items: center;
+  border-radius: 10px; background: rgba(76, 141, 255, .12); color: #8bb6ff; border: 1px solid rgba(76, 141, 255, .22);
+}
+.continue-icon .ic { width: 17px; height: 17px; }
+.continue-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.continue-title { font-size: 12.5px; color: #dbe6f4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.continue-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 9px; color: var(--muted); font-size: 10.5px; }
+.continue-when { color: #64748b; }
+.continue-meta .ltr { direction: ltr; unicode-bidi: isolate; }
+.continue-bar { height: 4px; background: #1b2637; border-radius: 4px; overflow: hidden; margin-top: 2px; }
+.continue-bar > i { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--accent), #7dd3fc); }
+.continue-actions { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+.continue-go { padding: 5px 10px; font-size: 11.5px; }
+.continue-remove {
+  width: 26px; height: 26px; padding: 0; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: #7b8da6; font: inherit; font-size: 15px; line-height: 1; cursor: pointer;
+}
+.continue-remove:hover { color: #fca5a5; background: rgba(248, 113, 113, .12); border-color: rgba(248, 113, 113, .25); }
+.continue-empty { padding: 22px 12px; color: #64748b; font-size: 12px; text-align: center; line-height: 1.8; }
+
 .chip.lang b { background: transparent; min-width: 0; padding: 0; color: inherit; font-size: 11.5px; letter-spacing: .4px; }
 .chip.lang:hover { color: #d7e6ff; border-color: rgba(76, 141, 255, .4); }

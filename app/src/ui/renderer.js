@@ -78,6 +78,7 @@ let currentSettings = null;
 const settingsModal = $('settings-modal');
 const historyModal = $('history-modal');
 const browseHistoryModal = $('browse-history-modal');
+const continueModal = $('continue-modal');
 const guideModal = $('guide-modal');
 const confirmModal = $('confirm-modal');
 const confirmTitle = $('confirm-title');
@@ -88,6 +89,9 @@ let confirmOpen = false;
 let confirmResolve = null;
 let confirmReturnFocus = null;
 let historyRecordTimer = null;
+let continueEntries = [];
+let continueReturnFocus = null;
+let continueLoadToken = 0;
 
 /* ------------------------------- Helpers ------------------------------- */
 
@@ -369,6 +373,7 @@ const MAX_GROUPS = 8;
 let showPast = false;        // previous page links hidden by default
 let playerPageKey = '';      // page the player was opened from
 let playerToken = '';
+let refreshPending = null;   // waiting for a fresh link after Retry in the player
 
 // Pages are grouped by their full address so different media pages that share a
 // pathname (but differ by query) stay separate. Tracking parameters are ignored.
@@ -683,16 +688,20 @@ btnClear.addEventListener('click', () => {
 
 /* ------------------------------ Clean player ------------------------------ */
 
-function openPlayer(stream) {
-  playerPageKey = pageKey(stream.pageUrl || view.getURL() || '');
+function openPlayer(stream, options = {}) {
+  if (!options.fromRefresh) cancelLinkRefresh();
+  const page = options.page || stream.pageUrl || view.getURL() || '';
+  playerPageKey = pageKey(page);
   closeDrawer();
   const url = new URL('player.html', location.href);
   url.searchParams.set('src', stream.url);
   url.searchParams.set('type', stream.kind);
   url.searchParams.set('ref', stream.frameUrl || stream.pageUrl || view.getURL() || '');
-  url.searchParams.set('page', stream.pageUrl || view.getURL() || '');
-  url.searchParams.set('title', stream.pageTitle || (() => { try { return view.getTitle() || ''; } catch { return ''; } })());
+  url.searchParams.set('page', page);
+  url.searchParams.set('title', options.title || stream.pageTitle || (() => { try { return view.getTitle() || ''; } catch { return ''; } })());
   url.searchParams.set('t', playerToken);
+  if (options.key) url.searchParams.set('key', options.key);
+  if (options.resume) url.searchParams.set('resume', '1');
   api.allowNavigation();
   view.loadURL(url.href).catch(() => toast(t('card.playerOpenFailed'), 'err'));
 }
@@ -718,13 +727,13 @@ function pagePlaybackSource(stream, formatId) {
   return { url: chosen.url, kind };
 }
 
-function openPagePlayer(stream, formatId) {
+function openPagePlayer(stream, formatId, options = {}) {
   const source = pagePlaybackSource(stream, formatId);
   if (!source) {
     toast(t('card.noPlayable'), 'err');
     return;
   }
-  openPlayer({ ...stream, url: source.url, kind: source.kind });
+  openPlayer({ ...stream, url: source.url, kind: source.kind }, options);
 }
 
 /* ------------------------------ Clean watching ------------------------------ */
@@ -737,6 +746,13 @@ function isWatchableStream(stream) {
   return /\.(mp4|m4v|webm|mov|mkv)(\?|#|$)/i.test(stream.url || '');
 }
 
+function rankWatchableStream(stream) {
+  if (stream.kind === 'hls') return stream.variants ? 0 : 1;
+  if (stream.kind === 'dash') return 2;
+  if (stream.kind === 'page') return 3;
+  return 4;
+}
+
 function bestCleanStreamForCurrentPage() {
   const group = groups.get(currentPageKey());
   if (!group) return null;
@@ -745,13 +761,21 @@ function bestCleanStreamForCurrentPage() {
     const stream = streams.get(id);
     if (isWatchableStream(stream)) candidates.push(stream);
   }
-  const rank = (stream) => {
-    if (stream.kind === 'hls') return stream.variants ? 0 : 1;
-    if (stream.kind === 'dash') return 2;
-    if (stream.kind === 'page') return 3;
-    return 4;
-  };
-  candidates.sort((a, b) => rank(a) - rank(b) || (b.at || 0) - (a.at || 0));
+  candidates.sort((a, b) => rankWatchableStream(a) - rankWatchableStream(b) || (b.at || 0) - (a.at || 0));
+  return candidates[0] || null;
+}
+
+function bestFreshCleanStream(startedAt) {
+  const group = groups.get(currentPageKey());
+  if (!group) return null;
+  const candidates = [];
+  for (const id of group.ids) {
+    const stream = streams.get(id);
+    if (!isWatchableStream(stream)) continue;
+    if (Number(stream.at) < startedAt) continue;
+    candidates.push(stream);
+  }
+  candidates.sort((a, b) => rankWatchableStream(a) - rankWatchableStream(b) || (b.at || 0) - (a.at || 0));
   return candidates[0] || null;
 }
 
@@ -765,6 +789,85 @@ function openBestCleanStream() {
   else openPlayer(best);
   return true;
 }
+
+/* --------------------------- Smart link refresh --------------------------- */
+
+function cancelLinkRefresh() {
+  if (!refreshPending) return;
+  clearTimeout(refreshPending.timer);
+  clearTimeout(refreshPending.hintTimer);
+  clearTimeout(refreshPending.openTimer);
+  refreshPending = null;
+}
+
+function finishLinkRefresh(stream) {
+  const pending = refreshPending;
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  clearTimeout(pending.hintTimer);
+  clearTimeout(pending.openTimer);
+  refreshPending = null;
+  const options = {
+    key: pending.key,
+    resume: true,
+    title: pending.title || '',
+    fromRefresh: true,
+  };
+  if (stream.kind === 'page') openPagePlayer(stream, undefined, options);
+  else openPlayer(stream, options);
+}
+
+function scheduleRefreshOpen() {
+  const pending = refreshPending;
+  if (!pending || pending.openTimer) return;
+  pending.openTimer = setTimeout(() => {
+    if (refreshPending !== pending) return;
+    pending.openTimer = null;
+    try { if (isPlayerUrl(view.getURL())) return; } catch { return; }
+    if (currentPageKey() !== pending.pageKey) return;
+    const best = bestFreshCleanStream(pending.startedAt);
+    if (!best) return;
+    finishLinkRefresh(best);
+  }, 1500);
+}
+
+function beginLinkRefresh(payload) {
+  const page = String((payload && payload.page) || '');
+  if (!/^https?:\/\//i.test(page)) {
+    toast(t('player.refreshNotFound'), 'err', { duration: 8000 });
+    return;
+  }
+  cancelLinkRefresh();
+  const startedAt = Date.now();
+  const pending = {
+    page,
+    pageKey: pageKey(page),
+    key: String((payload && payload.key) || ''),
+    title: String((payload && payload.title) || ''),
+    src: String((payload && payload.src) || ''),
+    startedAt,
+    timer: null,
+    hintTimer: null,
+    openTimer: null,
+  };
+  refreshPending = pending;
+  pending.timer = setTimeout(() => {
+    if (refreshPending !== pending) return;
+    cancelLinkRefresh();
+    if (currentPageKey() === pending.pageKey) {
+      toast(t('player.refreshNotFound'), 'err', { duration: 8000 });
+    }
+  }, 90000);
+  toast(t('player.refreshSearching'), '', { duration: 8000 });
+  pending.hintTimer = setTimeout(() => {
+    if (refreshPending !== pending) return;
+    try { if (isPlayerUrl(view.getURL())) return; } catch { /* ignore */ }
+    toast(t('player.refreshPlayHint'), '', { duration: 10000 });
+  }, 9000);
+  navigate(page);
+}
+
+api.onPlayerRefresh((payload) => beginLinkRefresh(payload));
 
 function currentSiteKey() {
   try {
@@ -797,6 +900,7 @@ function forgetPageState(key) {
  */
 function scheduleAutoClean(key) {
   if (!currentSettings || currentSettings.autoCleanPlayer !== true) return false;
+  if (refreshPending && refreshPending.pageKey === key) return false;
   if (!key || autoOpenedPages.has(key)) return false;
   try {
     if (isPlayerUrl(view.getURL())) return false;
@@ -835,6 +939,10 @@ function notifyCleanReady(stream) {
   if (!isWatchableStream(stream)) return;
   try { if (isPlayerUrl(view.getURL())) return; } catch { /* ignore */ }
   const key = pageKey(stream.pageUrl || '');
+  if (refreshPending && refreshPending.pageKey === key) {
+    if (Number(stream.at) >= refreshPending.startedAt) scheduleRefreshOpen();
+    return;
+  }
   const group = groups.get(key);
   if (!group || group.el.dataset.key !== currentPageKey()) return;
   const autoScheduled = scheduleAutoClean(key);
@@ -1404,6 +1512,7 @@ function renderBookmarkManager() {
 }
 
 async function openBookmarkManager() {
+  closeContinueWatching();
   bookmarks = await api.bookmarks();
   renderBookmarkManager();
   $('bookmarks-modal').classList.remove('hidden');
@@ -1516,6 +1625,7 @@ function renderBrowseHistory() {
 function openBrowseHistory() {
   if (!browseHistoryModal) return;
   if (settingsModal && !settingsModal.classList.contains('hidden')) closeSettings();
+  closeContinueWatching();
   if (historyModal && !historyModal.classList.contains('hidden')) historyModal.classList.add('hidden');
   const bookmarksModal = $('bookmarks-modal');
   if (bookmarksModal && !bookmarksModal.classList.contains('hidden')) bookmarksModal.classList.add('hidden');
@@ -1570,6 +1680,176 @@ api.onHistoryToggle(toggleBrowseHistory);
 
 window.addEventListener('dave:language', () => {
   if (browseHistoryModal && !browseHistoryModal.classList.contains('hidden')) renderBrowseHistory();
+});
+
+/* ------------------------------ Continue watching ------------------------------ */
+
+function formatWatchClock(value) {
+  let total = Math.max(0, Math.floor(Number(value) || 0));
+  const hours = Math.floor(total / 3600);
+  total %= 3600;
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return hours
+    ? `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+    : `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+function renderContinueWatching() {
+  const list = $('continue-list');
+  const clear = $('continue-clear');
+  if (!list) return;
+  list.textContent = '';
+  clear?.classList.toggle('hidden', continueEntries.length === 0);
+
+  if (!continueEntries.length) {
+    const empty = document.createElement('div');
+    empty.className = 'continue-empty';
+    empty.textContent = t('continue.empty');
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const entry of continueEntries) {
+    const row = document.createElement('div');
+    row.className = 'continue-item';
+    row.setAttribute('role', 'listitem');
+
+    const icon = document.createElement('span');
+    icon.className = 'continue-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = '<svg class="ic"><use href="#i-play"/></svg>';
+
+    const main = document.createElement('div');
+    main.className = 'continue-main';
+    const title = document.createElement('div');
+    title.className = 'continue-title';
+    title.textContent = entry.title || t('continue.title');
+    title.title = entry.title || '';
+    const meta = document.createElement('div');
+    meta.className = 'continue-meta';
+    const stopped = document.createElement('span');
+    stopped.textContent = t('continue.stoppedAt', {
+      time: formatWatchClock(entry.time),
+      duration: formatWatchClock(entry.duration),
+    });
+    const when = document.createElement('span');
+    when.className = 'continue-when';
+    when.textContent = entry.at ? formatHistoryDate(entry.at) : '';
+    meta.append(stopped, when);
+    const bar = document.createElement('div');
+    bar.className = 'continue-bar';
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', '100');
+    const percent = Math.max(0, Math.min(100, Math.round(Number(entry.progress || 0) * 100)));
+    bar.setAttribute('aria-valuenow', String(percent));
+    const fill = document.createElement('i');
+    fill.style.width = `${percent}%`;
+    bar.appendChild(fill);
+    main.append(title, meta, bar);
+
+    const actions = document.createElement('div');
+    actions.className = 'continue-actions';
+    const resume = document.createElement('button');
+    resume.type = 'button';
+    resume.className = 'btn primary continue-go';
+    resume.textContent = t('continue.resume');
+    resume.addEventListener('click', () => openContinueEntry(entry));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'continue-remove';
+    remove.textContent = '×';
+    remove.title = t('continue.remove');
+    remove.setAttribute('aria-label', t('continue.remove'));
+    remove.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      const updated = await api.removeWatch(entry.id).catch(() => null);
+      if (Array.isArray(updated)) continueEntries = updated;
+      renderContinueWatching();
+    });
+    actions.append(resume, remove);
+    row.append(icon, main, actions);
+    list.appendChild(row);
+  }
+}
+
+async function openContinueEntry(entry) {
+  if (!entry || !entry.streamUrl) return;
+  cancelLinkRefresh();
+  if (!playerToken) {
+    try { playerToken = await api.playerToken(); } catch { /* ignore */ }
+  }
+  const url = new URL('player.html', location.href);
+  url.searchParams.set('src', entry.streamUrl);
+  url.searchParams.set('type', entry.type || 'file');
+  url.searchParams.set('ref', entry.ref || entry.pageUrl || '');
+  url.searchParams.set('page', entry.pageUrl || '');
+  url.searchParams.set('title', entry.title || '');
+  if (entry.key) url.searchParams.set('key', entry.key);
+  url.searchParams.set('resume', '1');
+  url.searchParams.set('t', playerToken);
+  playerPageKey = pageKey(entry.pageUrl || entry.ref || '');
+  closeContinueWatching();
+  api.allowNavigation();
+  view.loadURL(url.href).catch(() => toast(t('card.playerOpenFailed'), 'err'));
+}
+
+function openContinueWatching() {
+  if (!continueModal) return;
+  if (settingsModal && !settingsModal.classList.contains('hidden')) closeSettings();
+  if (historyModal && !historyModal.classList.contains('hidden')) historyModal.classList.add('hidden');
+  closeBrowseHistory();
+  const bookmarksModal = $('bookmarks-modal');
+  if (bookmarksModal && !bookmarksModal.classList.contains('hidden')) bookmarksModal.classList.add('hidden');
+  if (guideModal && !guideModal.classList.contains('hidden')) closeGuide();
+  continueReturnFocus = document.activeElement;
+  continueModal.classList.remove('hidden');
+  const list = $('continue-list');
+  if (list) list.textContent = '';
+  const token = ++continueLoadToken;
+  api.watchList().then((entries) => {
+    if (token !== continueLoadToken) return;
+    continueEntries = Array.isArray(entries) ? entries : [];
+    renderContinueWatching();
+  }).catch(() => {
+    if (token !== continueLoadToken) return;
+    continueEntries = [];
+    renderContinueWatching();
+  });
+  setTimeout(() => {
+    if (continueModal.classList.contains('hidden')) return;
+    const first = $('continue-list')?.querySelector('.continue-go');
+    (first || $('continue-close'))?.focus();
+  }, 80);
+}
+
+function closeContinueWatching() {
+  if (!continueModal || continueModal.classList.contains('hidden')) return;
+  continueModal.classList.add('hidden');
+  if (continueReturnFocus && continueReturnFocus.isConnected) continueReturnFocus.focus();
+  continueReturnFocus = null;
+}
+
+$('btn-continue').addEventListener('click', openContinueWatching);
+$('continue-close').addEventListener('click', closeContinueWatching);
+$('continue-done').addEventListener('click', closeContinueWatching);
+$('continue-clear').addEventListener('click', async () => {
+  if (!continueEntries.length) return;
+  const confirmed = await confirmAction({
+    titleKey: 'continue.clearConfirm',
+    messageKey: 'continue.clearConfirmBody',
+    confirmKey: 'continue.clear',
+  });
+  if (!confirmed) return;
+  const entries = await api.clearWatch().catch(() => null);
+  if (Array.isArray(entries)) continueEntries = entries;
+  renderContinueWatching();
+  toast(t('continue.cleared'), 'ok');
+});
+
+window.addEventListener('dave:language', () => {
+  if (continueModal && !continueModal.classList.contains('hidden')) renderContinueWatching();
 });
 
 /* ------------------------------- Auto-split ------------------------------- */
@@ -2165,6 +2445,12 @@ async function refreshSettings() {
   if (langSel) langSel.value = currentSettings.lang === 'ar' ? 'ar' : 'en';
   const updateAuto = $('update-auto');
   if (updateAuto) updateAuto.checked = currentSettings.updateCheck !== false;
+  $('record-history').checked = currentSettings.recordHistory !== false;
+  $('history-retention').value = String(currentSettings.historyRetentionDays || 0);
+  $('hardware-acceleration').checked = currentSettings.hardwareAcceleration !== false;
+  const gpu = currentSettings.gpu || null;
+  const gpuActive = gpu && (gpu.videoDecode === 'enabled' || gpu.videoDecode === 'enabled_on');
+  $('about-gpu').textContent = gpu ? t(gpuActive ? 'settings.gpuActive' : 'settings.gpuSoftware') : '—';
   renderUpdateUi();
   $('about-version').textContent = currentSettings.version;
   $('about-ytdlp').textContent = currentSettings.bundled ? t('settings.bundled') : currentSettings.ytdlp;
@@ -2181,6 +2467,7 @@ function closeSettings() {
 }
 
 btnSettings.addEventListener('click', async () => {
+  closeContinueWatching();
   await refreshSettings();
   autoCleanAfterSettings = false;
   settingsModal.classList.remove('hidden');
@@ -2235,6 +2522,25 @@ $('auto-clean').addEventListener('change', async (e) => {
     autoCleanAfterSettings = false;
     clearAutoCleanTimers();
   }
+});
+
+$('record-history').addEventListener('change', async (e) => {
+  if (currentSettings) currentSettings.recordHistory = e.target.checked;
+  await api.setSettings({ recordHistory: e.target.checked });
+  toast(t(e.target.checked ? 'settings.historyOn' : 'settings.historyOff'), 'ok');
+});
+
+$('history-retention').addEventListener('change', async (e) => {
+  const days = Number(e.target.value) || 0;
+  if (currentSettings) currentSettings.historyRetentionDays = days;
+  await api.setSettings({ historyRetentionDays: days });
+  toast(t('settings.historyPruned'), 'ok');
+});
+
+$('hardware-acceleration').addEventListener('change', async (e) => {
+  if (currentSettings) currentSettings.hardwareAcceleration = e.target.checked;
+  await api.setSettings({ hardwareAcceleration: e.target.checked });
+  toast(t('settings.restartRequired'), 'ok', { duration: 10000 });
 });
 
 $('btn-exclude-site').addEventListener('click', () => {
@@ -2326,6 +2632,7 @@ let guideReturnFocus = null;
 
 function openGuide() {
   if (!guideModal) return;
+  closeContinueWatching();
   guideReturnFocus = document.activeElement;
   guideModal.classList.remove('hidden');
   const body = guideModal.querySelector('.guide-body');
@@ -2396,6 +2703,7 @@ document.addEventListener('keydown', (e) => {
     closeSettings();
     historyModal.classList.add('hidden');
     closeBrowseHistory();
+    closeContinueWatching();
     $('bookmarks-modal').classList.add('hidden');
     closeGuide();
   }

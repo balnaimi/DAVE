@@ -45,6 +45,11 @@ contextBridge.exposeInMainWorld('blobVideo', {
   removePageHistory: (url) => ipcRenderer.invoke('browsing:history-remove', url),
   clearPageHistory: () => ipcRenderer.invoke('browsing:history-clear'),
 
+  // Continue watching
+  watchList: () => ipcRenderer.invoke('watch:list'),
+  removeWatch: (id) => ipcRenderer.invoke('watch:remove', id),
+  clearWatch: () => ipcRenderer.invoke('watch:clear'),
+
   // Ad blocking
   adblockState: () => ipcRenderer.invoke('adblock:state'),
   toggleAdblock: () => ipcRenderer.invoke('adblock:toggle'),
@@ -87,4 +92,5 @@ contextBridge.exposeInMainWorld('blobVideo', {
   onHistoryToggle: (cb) => on('history:toggle', cb),
   onGuestCrashed: (cb) => on('guest:crashed', cb),
   onUpdateState: (cb) => on('update:state', cb),
+  onPlayerRefresh: (cb) => on('player:refresh', cb),
 });

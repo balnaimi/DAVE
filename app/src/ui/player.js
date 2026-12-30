@@ -13,6 +13,7 @@ const PAGE = params.get('page') || '';
 const REF = params.get('ref') || '';
 const TOKEN = params.get('t') || '';
 const TITLE = params.get('title') || '';
+const RESUME = params.get('resume') === '1';
 const normalizePage = (value) => {
   try {
     const u = new URL(value);
@@ -71,9 +72,18 @@ let subtitleOpen = false;
 let playbackOpen = false;
 let playbackRate = 1;
 let playbackRateTouched = false;
+let positionMetaSent = false;
+let savedPrefs = null;
+let savedPrefsLoaded = false;
+let shakaReady = false;
+let audioPrefApplied = false;
+let subtitlePrefApplied = false;
+let subtitlePrefRetries = 0;
+let subtitlePrefTimer = null;
 let hideTimer = null;
 const loadedSubtitleUrls = new Set();
 const subtitleMetaByTrack = new WeakMap();
+const generatedSubtitleTracks = new WeakSet();
 
 function report(kind, info) {
   try {
@@ -85,13 +95,56 @@ function report(kind, info) {
 function showMessage(title, body, detail) {
   msgTitle.textContent = title;
   msgBody.textContent = body;
-  document.getElementById('msg-url').textContent = detail || SRC;
+  const detailText = detail || SRC;
+  const details = document.getElementById('msg-details');
+  document.getElementById('msg-url').textContent = detailText;
+  if (details) {
+    details.open = false;
+    details.classList.toggle('hidden', !detailText);
+  }
   loading.classList.remove('show');
   msg.classList.add('show');
   bar.classList.remove('hidden');
 }
 
-document.getElementById('msg-retry').addEventListener('click', () => location.reload());
+let refreshBusy = false;
+
+async function requestFreshLink() {
+  if (refreshBusy) return;
+  if (!TOKEN || !/^https?:\/\//i.test(PAGE)) {
+    location.reload();
+    return;
+  }
+  refreshBusy = true;
+  const button = document.getElementById('msg-retry');
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = t('player.refreshing');
+  msgBody.textContent = t('player.refreshHint');
+  try { savePosition(); } catch { /* ignore */ }
+  const q = new URLSearchParams();
+  q.set('t', TOKEN);
+  q.set('key', WATCH_KEY);
+  q.set('page', PAGE);
+  q.set('title', TITLE);
+  q.set('src', SRC);
+  q.set('ref', REF);
+  q.set('type', TYPE);
+  q.set('position', String(Number(video.currentTime) || 0));
+  try {
+    const res = await fetch(`bvmedia://refresh/?${q.toString()}`);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    // The browser navigates to the source page and reopens this player with
+    // a fresh link; no further work is needed on this page.
+  } catch {
+    refreshBusy = false;
+    button.disabled = false;
+    button.textContent = label;
+    msgBody.textContent = t('player.refreshFailed');
+  }
+}
+
+document.getElementById('msg-retry').addEventListener('click', () => { requestFreshLink(); });
 document.getElementById('msg-back').addEventListener('click', () => history.back());
 document.getElementById('msg-copy').addEventListener('click', async () => {
   const button = document.getElementById('msg-copy');
@@ -176,7 +229,155 @@ function applyMeta(data, updatePosition) {
     }
   }
   if (Array.isArray(data.subtitles)) siteSubtitles = normalizeSiteSubtitles(data.subtitles);
+  savedPrefs = data.preferences && typeof data.preferences === 'object' ? data.preferences : null;
+  savedPrefsLoaded = true;
   siteSubsFetchedAt = Date.now();
+  applySavedPreferences();
+}
+
+function savePlayerPrefs(patch) {
+  if (!TOKEN || !WATCH_KEY || !patch || typeof patch !== 'object') return;
+  if (!savedPrefs) savedPrefs = {};
+  if (Object.prototype.hasOwnProperty.call(patch, 'audio')) savedPrefs.audio = patch.audio;
+  if (Object.prototype.hasOwnProperty.call(patch, 'subtitle')) savedPrefs.subtitle = patch.subtitle;
+  const q = new URLSearchParams();
+  q.set('t', TOKEN);
+  fetch(`bvmedia://prefs/?${q.toString()}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ key: WATCH_KEY, ...patch }),
+    keepalive: true,
+  }).catch(() => {});
+}
+
+function audioPrefForTrack(track) {
+  return {
+    language: String(track.language || ''),
+    label: String(track.label || ''),
+    roles: Array.isArray(track.roles) ? track.roles.slice(0, 6) : [],
+    channelsCount: Number(track.channelsCount) || 0,
+  };
+}
+
+function audioPrefMatches(track, pref) {
+  if (!track || !pref) return false;
+  if (pref.language && String(track.language || '').toLowerCase() !== String(pref.language).toLowerCase()) return false;
+  if (pref.label && String(track.label || '').toLowerCase() !== String(pref.label).toLowerCase()) return false;
+  if (pref.channelsCount && Number(track.channelsCount) !== Number(pref.channelsCount)) return false;
+  const roles = Array.isArray(pref.roles) ? pref.roles : [];
+  if (roles.length) {
+    const trackRoles = Array.isArray(track.roles) ? track.roles : [];
+    if (!roles.every((role) => trackRoles.includes(role))) return false;
+  }
+  return true;
+}
+
+function applySavedAudioPref() {
+  if (!savedPrefsLoaded || audioPrefApplied || !shakaReady || !shakaPlayer) return;
+  audioPrefApplied = true;
+  const pref = savedPrefs && savedPrefs.audio;
+  if (!pref) return;
+  try {
+    const tracks = shakaPlayer.getAudioTracks() || [];
+    let match = tracks.find((track) => audioPrefMatches(track, pref));
+    if (!match && pref.language) {
+      match = tracks.find((track) => String(track.language || '').toLowerCase()
+        === String(pref.language).toLowerCase());
+    }
+    if (!match) return;
+    if (!match.active) shakaPlayer.selectAudioTrack(match);
+    applyPlaybackRate();
+    if (playbackOpen) renderPlaybackMenu();
+  } catch { /* ignore */ }
+}
+
+function subtitlePrefForTrack(track) {
+  return {
+    mode: 'on',
+    label: String(track.label || ''),
+    language: String(track.language || ''),
+    kind: String(track.kind || ''),
+    url: '',
+  };
+}
+
+function subtitlePrefMatchesTrack(track, pref) {
+  if (!track || !pref) return false;
+  if (pref.label && String(track.label || '') !== String(pref.label)) return false;
+  if (pref.language && String(track.language || '') !== String(pref.language)) return false;
+  if (pref.kind && String(track.kind || '') !== String(pref.kind)) return false;
+  return true;
+}
+
+function applySavedSubtitlePref() {
+  if (!savedPrefsLoaded || subtitlePrefApplied) return;
+  const pref = savedPrefs && savedPrefs.subtitle;
+  if (!pref) {
+    subtitlePrefApplied = true;
+    return;
+  }
+  if (pref.mode === 'off') {
+    // Tracks can arrive after the metadata. Keep enforcing "off" whenever the
+    // player adds or auto-selects a track instead of locking the preference.
+    turnOffSubtitles({ persist: false });
+    return;
+  }
+  if (pref.mode !== 'on') {
+    subtitlePrefApplied = true;
+    return;
+  }
+  if (pref.url) {
+    let site = siteSubtitles.find((item) => item.url === pref.url);
+    if (!site) {
+      try {
+        const wanted = new URL(pref.url);
+        site = siteSubtitles.find((item) => {
+          try {
+            const candidate = new URL(item.url);
+            return candidate.origin === wanted.origin && candidate.pathname === wanted.pathname;
+          } catch { return false; }
+        });
+      } catch { /* ignore malformed saved URL */ }
+    }
+    if (!site && pref.language) {
+      const matches = siteSubtitles.filter((item) => item.lang === pref.language);
+      if (matches.length === 1) site = matches[0];
+    }
+    if (site) {
+      subtitlePrefApplied = true;
+      clearTimeout(subtitlePrefTimer);
+      subtitlePrefTimer = null;
+      if (!loadedSubtitleUrls.has(site.url)) {
+        loadSiteSubtitle(site, { restore: true }).catch(() => {});
+      }
+      return;
+    }
+    if (!metaLoaded) return;
+  }
+  const match = captionTracks().find((track) => subtitlePrefMatchesTrack(track, pref));
+  if (match) {
+    subtitlePrefApplied = true;
+    clearTimeout(subtitlePrefTimer);
+    subtitlePrefTimer = null;
+    selectCaptionTrack(match, { persist: false });
+    return;
+  }
+  if (!pref.url && !shakaReady && !mediaReady) return;
+  if (subtitlePrefTimer) return;
+  if (subtitlePrefRetries < 4) {
+    subtitlePrefRetries += 1;
+    subtitlePrefTimer = setTimeout(() => {
+      subtitlePrefTimer = null;
+      applySavedSubtitlePref();
+    }, 400);
+    return;
+  }
+  subtitlePrefApplied = true;
+}
+
+function applySavedPreferences() {
+  applySavedAudioPref();
+  applySavedSubtitlePref();
 }
 
 async function loadMeta() {
@@ -185,6 +386,7 @@ async function loadMeta() {
   const data = await fetchMetaData();
   applyMeta(data, true);
   metaLoaded = true;
+  applySavedPreferences();
   maybeBegin();
   if (subtitleOpen) renderSubsMenu();
   if (playbackOpen) renderPlaybackMenu();
@@ -204,6 +406,14 @@ function sendPosition(extra) {
   const q = new URLSearchParams();
   q.set('t', TOKEN);
   q.set('key', WATCH_KEY);
+  if (!positionMetaSent && !(extra && extra.clear === '1')) {
+    if (PAGE) q.set('page', PAGE);
+    if (TITLE) q.set('title', TITLE);
+    if (SRC) q.set('src', SRC);
+    if (REF) q.set('ref', REF);
+    if (TYPE) q.set('type', TYPE);
+    positionMetaSent = true;
+  }
   for (const [key, value] of Object.entries(extra || {})) q.set(key, value);
   fetch(`bvmedia://position/?${q.toString()}`, { keepalive: true }).catch(() => {});
 }
@@ -242,6 +452,13 @@ function maybeBegin() {
   if (!metaLoaded || !mediaReady || playbackStarted || resumeOpen) return;
   const candidate = resumeCandidate();
   if (candidate) {
+    if (RESUME) {
+      playbackStarted = true;
+      if (video.readyState < 3) showLoading();
+      try { video.currentTime = candidate.time; } catch { /* ignore */ }
+      video.play().catch(() => { /* the user can press play */ });
+      return;
+    }
     showResume(candidate);
     return;
   }
@@ -359,7 +576,7 @@ function captionTracks() {
   return [...video.textTracks].filter(isCaptionTrack);
 }
 
-function selectCaptionTrack(target) {
+function selectCaptionTrack(target, { persist = true } = {}) {
   for (const track of video.textTracks) {
     if (!isCaptionTrack(track)) continue;
     track.mode = track === target ? 'showing' : 'disabled';
@@ -367,15 +584,22 @@ function selectCaptionTrack(target) {
   subtitleNoticeKey = '';
   updateSubtitleButton();
   if (subtitleOpen) renderSubsMenu();
+  if (persist && (subtitleMetaByTrack.get(target)?.url || !generatedSubtitleTracks.has(target))) {
+    const pref = subtitlePrefForTrack(target);
+    const meta = subtitleMetaByTrack.get(target);
+    if (meta && meta.url) pref.url = meta.url;
+    savePlayerPrefs({ subtitle: pref });
+  }
 }
 
-function turnOffSubtitles() {
+function turnOffSubtitles({ persist = true } = {}) {
   for (const track of video.textTracks) {
     if (isCaptionTrack(track)) track.mode = 'disabled';
   }
   subtitleNoticeKey = '';
   updateSubtitleButton();
   if (subtitleOpen) renderSubsMenu();
+  if (persist) savePlayerPrefs({ subtitle: { mode: 'off' } });
 }
 
 function updateSubtitleButton() {
@@ -392,10 +616,11 @@ function addSubtitleTrack(label, lang, vttText, meta = {}) {
   el.src = objectUrl;
   video.appendChild(el);
   if (el.track) {
+    generatedSubtitleTracks.add(el.track);
     if (meta.automatic || meta.url) {
       try { subtitleMetaByTrack.set(el.track, { automatic: Boolean(meta.automatic), url: meta.url || '' }); } catch { /* ignore */ }
     }
-    selectCaptionTrack(el.track);
+    selectCaptionTrack(el.track, { persist: false });
   }
   updateSubtitleButton();
   if (subtitleOpen) renderSubsMenu();
@@ -425,7 +650,7 @@ async function fetchSubtitleText(url) {
   throw lastError || new Error('subtitle failed');
 }
 
-async function loadSiteSubtitle(sub) {
+async function loadSiteSubtitle(sub, { restore = false } = {}) {
   if (!sub || subtitleBusyUrl) return;
   subtitleBusyUrl = sub.url;
   subtitleNoticeKey = 'player.subtitleLoading';
@@ -435,6 +660,17 @@ async function loadSiteSubtitle(sub) {
     const label = sub.label || sub.lang || t('player.subtitles');
     addSubtitleTrack(label, sub.lang, vtt, { automatic: sub.automatic, url: sub.url });
     loadedSubtitleUrls.add(sub.url);
+    if (!restore) {
+      savePlayerPrefs({
+        subtitle: {
+          mode: 'on',
+          label,
+          language: sub.lang || '',
+          kind: 'subtitles',
+          url: sub.url,
+        },
+      });
+    }
     subtitleNoticeKey = '';
   } catch {
     subtitleNoticeKey = 'player.subtitleFailed';
@@ -534,7 +770,7 @@ function renderSubsMenu() {
     subsList.appendChild(menuTitle('player.fromVideo'));
     subsList.appendChild(menuItem(t('player.off'), {
       checked: !active,
-      onClick: turnOffSubtitles,
+      onClick: () => turnOffSubtitles(),
     }));
     for (const track of tracks) {
       const meta = subtitleMetaByTrack.get(track);
@@ -614,6 +850,7 @@ subsFile.addEventListener('change', () => {
 video.textTracks.addEventListener('addtrack', () => {
   updateSubtitleButton();
   if (subtitleOpen) renderSubsMenu();
+  applySavedPreferences();
 });
 video.textTracks.addEventListener('removetrack', () => {
   updateSubtitleButton();
@@ -778,9 +1015,10 @@ function audioChoices() {
   return [...grouped.values()];
 }
 
-function selectAudioTrackChoice(track) {
+function selectAudioTrackChoice(track, { persist = true } = {}) {
   if (!shakaPlayer || !track) return;
   try {
+    if (persist) savePlayerPrefs({ audio: audioPrefForTrack(track) });
     shakaPlayer.selectAudioTrack(track);
     setTimeout(() => {
       if (playbackOpen) renderPlaybackMenu();
@@ -933,6 +1171,7 @@ function init() {
   }
   if (TITLE) {
     titleEl.textContent = TITLE;
+    titleEl.removeAttribute('data-i18n');
     document.title = `${TITLE} — ${t('player.title')}`;
   }
 
@@ -950,6 +1189,7 @@ function init() {
   video.addEventListener('loadedmetadata', () => {
     mediaReady = true;
     applyPlaybackRate();
+    applySavedPreferences();
     maybeBegin();
   });
   video.addEventListener('canplay', () => {
@@ -1063,6 +1303,7 @@ function startShaka() {
   const fail = (titleKey, bodyKey, detail) => {
     if (shakaFailed) return;
     shakaFailed = true;
+    shakaReady = false;
     try { player.destroy(); } catch { /* ignore */ }
     if (shakaPlayer === player) shakaPlayer = null;
     showMessage(t(titleKey), t(bodyKey), detail);
@@ -1158,7 +1399,9 @@ function startShaka() {
       });
       await player.load(SRC, null, TYPE === 'dash' ? 'application/dash+xml' : 'application/x-mpegurl');
       if (!shakaFailed) {
+        shakaReady = true;
         autoSelectDefaultText();
+        applySavedPreferences();
         applyPlaybackRate();
         if (playbackOpen) renderPlaybackMenu();
       }
@@ -1242,6 +1485,8 @@ document.addEventListener('keydown', (e) => {
   if (k === ' ' || k === 'k') { e.preventDefault(); if (video.paused) video.play(); else video.pause(); }
   else if (k === 'arrowright') { e.preventDefault(); seekBy(5); }
   else if (k === 'arrowleft') { e.preventDefault(); seekBy(-5); }
+  else if (k === 'j') { e.preventDefault(); seekBy(-10); }
+  else if (k === 'l') { e.preventDefault(); seekBy(10); }
   else if (k === 'arrowup') { e.preventDefault(); video.volume = Math.min(1, video.volume + 0.1); }
   else if (k === 'arrowdown') { e.preventDefault(); video.volume = Math.max(0, video.volume - 0.1); }
   else if (k === 'f') { e.preventDefault(); if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); }
@@ -1273,6 +1518,7 @@ init();
 
 window.addEventListener('dave:language', () => {
   try {
+    if (TITLE) titleEl.textContent = TITLE;
     document.title = TITLE ? `${TITLE} — ${t('player.title')}` : t('player.title');
   } catch { /* ignore */ }
   if (resumeOpen) updateResumeNote();

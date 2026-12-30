@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.11.2-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.12.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -28,11 +28,15 @@ media you are authorized to access.
 DAVE is a personal browser for Linux. It looks for media links while you browse, lets you play them in a
 clean built-in player without site scripts or overlays, and saves the media you are allowed to keep.
 The player supports quality selection, playback speed, audio tracks, picture-in-picture and subtitles,
-and remembers where you stopped; downloads can be paused and resumed, including after a restart.
+remembers where you stopped, and remembers your audio and subtitle choices for each video. A
+**Continue watching** list keeps unfinished videos one click away, and **Retry** renews an expired
+link from the source page and returns you to the same position. Downloads can be paused and resumed,
+including after a restart.
 While a video is present it also blocks page pop-ups and off-site page redirects. It includes a recorder
 for audio that a page plays through an in-browser media pipeline, an ad blocker that also bypasses
 anti-ad-blocker notices, bookmarks, browsing and
-download history, and a built-in user guide. The only automatic network request is a GitHub release check, which
+download history with privacy controls, and a built-in user guide. Settings also show whether
+hardware video decoding is active and can turn GPU acceleration off when a driver misbehaves. The only automatic network request is a GitHub release check, which
 can be turned off in Settings → Updates; it sends no account or usage data. Your media, settings,
 cookies, bookmarks, browsing history, download state, and watch positions stay on your computer: there is no
 account, no telemetry, and no cloud service.
@@ -48,10 +52,13 @@ account, no telemetry, and no cloud service.
 | **Media capture** | Detects media requests (HLS, DASH, direct files) while you browse. |
 | **Page extraction** | When a video is only delivered to the browser, extracts its formats into one **VIDEO** card with Play and Download. |
 | **Embedded players** | Media inside embedded frames is labelled with the player/server host; repeated HLS entries are collapsed. |
-| **Clean player** | Plays HLS, DASH and direct media through Shaka Player, with quality, speed, audio and picture-in-picture controls, no site scripts or overlays, and remembers your place per video. |
+| **Clean player** | Plays HLS, DASH and direct media through Shaka Player, with quality, speed, audio and picture-in-picture controls, no site scripts or overlays, and remembers your place plus audio and subtitle choices per video. |
+| **Continue watching** | Lists unfinished videos with progress. Resume from the saved position, remove entries, or clear the list with a confirmation dialog. |
+| **Fresh links** | Retry on an expired link reloads the source page, waits for a new link, then reopens the clean player at the same position. |
 | **Subtitles** | Lists subtitle tracks found in the stream or page, and loads local `.srt` / `.vtt` files. |
 | **Clean viewing** | The watch action is primary, a ready notice opens the best video in one click, and Settings can open detected videos automatically with per-site exceptions. |
-| **Browsing history** | Every page you visit is saved locally in a searchable history, opened from the toolbar or with `Ctrl+H`. |
+| **Browsing history** | Every page you visit is saved locally in a searchable history, opened from the toolbar or with `Ctrl+H`. Settings → Privacy can stop recording or delete history automatically after 7, 30, 90 days or one year. |
+| **Performance** | Hardware video decoding is on by default; Settings → Performance can turn GPU acceleration off after a restart and shows the decoder status. |
 | **Downloads** | Merges audio and video, supports pause/resume, persists unfinished jobs across restarts, retries network failures, and saves sequential file names. |
 | **Updates** | Checks GitHub for a newer release at startup, offers a verified AppImage download, and can be turned off in Settings. |
 | **Recorder** | Captures audio that a page plays in real time, including streams decrypted by the page. |
@@ -123,23 +130,27 @@ Pinned runtime components (latest stable at release time):
 
 1. Browse to a page with media and play it for a moment.
 2. Use **Watch clean** on the video card (or in the ready notice) to watch in the clean player. Nothing
-   is downloaded.
-3. To save a copy, open the **Links** panel, choose a quality, and press **Download**. If the page exposes
+   is downloaded. If a signed link has expired, press **Retry** in the player; DAVE returns to the
+   source page for a fresh link and resumes at your position.
+3. The **Continue watching** button in the toolbar lists unfinished videos. Use **Resume** to continue,
+   or remove entries with **×**; **Clear list** asks for confirmation.
+4. To save a copy, open the **Links** panel, choose a quality, and press **Download**. If the page exposes
    no direct link, a **VIDEO** card with the extracted qualities appears automatically. Use **Pause**
    and **Resume** in the Downloads list; unfinished downloads return after a restart.
-4. To save protected/encrypted audio, play the track and use **Record**; use **Split** to store separate
+5. To save protected/encrypted audio, play the track and use **Record**; use **Split** to store separate
    tracks, and choose **Format** (MP3 for players that require it).
-5. Press **Ctrl+H** or the clock button to open browsing history, search for a page, and click to return
+6. Press **Ctrl+H** or the clock button to open browsing history, search for a page, and click to return
    to it.
-6. Sites that hide content behind an anti-ad-blocker notice are handled automatically. DAVE removes the
+7. Sites that hide content behind an anti-ad-blocker notice are handled automatically. DAVE removes the
    notice while ads and trackers stay blocked.
-7. Switch the interface language at any time with the **EN/AR** button in the toolbar.
+8. Switch the interface language at any time with the **EN/AR** button in the toolbar.
 
 ### User guide
 
 Open the built-in guide with the **?** button in the toolbar, the button in the empty sidebar, or **F1**.
-It covers quick start, clean viewing, playback options, protection, anti-ad-blocker notices, latest
-links, browsing history, downloads, recording, bookmarks, player shortcuts and troubleshooting.
+It covers quick start, clean viewing, continue watching, fresh links, playback options, protection,
+anti-ad-blocker notices, latest links, browsing history and its privacy settings, downloads,
+recording, bookmarks, hardware acceleration, player shortcuts and troubleshooting.
 
 <p align="center">
   <img src="docs/assets/guide.png" width="900" alt="DAVE in-app user guide" />
@@ -160,21 +171,26 @@ links, browsing history, downloads, recording, bookmarks, player shortcuts and t
   **Clear blocked sites** button in Settings clears hosts remembered from repeated pop-up attempts or
   playback redirects.
 - The **Subtitles** button in the clean player lists tracks found in the stream or on the page and can
-  load a local `.srt` or `.vtt` file. The menu can also turn subtitles off.
+  load a local `.srt` or `.vtt` file. The menu can also turn subtitles off. DAVE remembers the chosen
+  subtitle (or "Off") for that video.
 - The **Playback** menu sets video quality, speed or audio track. Auto quality is the default; the
   chosen speed is remembered for future videos and works on direct files too. The **PiP** button
-  (or **P**) keeps the video in a small window while you browse.
+  (or **P**) keeps the video in a small window while you browse. The selected audio track is
+  remembered for that video.
 - When you reopen the same video, the clean player offers **Resume** or **Start over**. The saved
-  position is cleared when the video ends.
+  position is cleared when the video ends. The **Continue watching** list gathers unfinished videos
+  from all pages and only includes positions that can actually be resumed.
 - The clean player takes keyboard focus as soon as it opens: **Space** or **K** plays/pauses, **Left**/**Right**
-  seeks five seconds, **Up**/**Down** changes volume, **F** toggles fullscreen, **M** mutes, and **P**
-  toggles picture-in-picture.
+  seeks five seconds, **J**/**L** seeks ten seconds, **Up**/**Down** changes volume, **F** toggles
+  fullscreen, **M** mutes, and **P** toggles picture-in-picture.
 - In the video-links sidebar, the newest link for a page is marked **Latest** and earlier links from
   that page stay tucked under **Show earlier links**. When the same HLS playlist is detected again with
   a fresh token, its card uses the new token instead of leaving a stale copy. If the player reports an
-  expired link, go back, reload the page, and choose the **Latest** link.
+  expired link, press **Retry**; DAVE visits the page, waits for its player to request a fresh link,
+  and reopens the player at the saved position.
 - The clean player uses the same browser identity as the embedded page, so signed links that work in
-  the page also work in the player. Genuinely expired links still show the reload message.
+  the page also work in the player. For subsequent requests DAVE remembers which identity and
+  referer profile worked for each media server and tries it first.
 
 ### Sites that hide content while ad blocking is on
 
@@ -196,6 +212,9 @@ links, browsing history, downloads, recording, bookmarks, player shortcuts and t
 - Clearing history asks for confirmation in a dark dialog that matches the rest of DAVE. Cancelling or
   pressing **Esc** keeps the list; clearing it does not remove bookmarks, downloads or cookies.
 - Browsing history is stored only in your DAVE profile. It is not sent anywhere.
+- **Settings → Privacy** can stop saving history, or automatically delete entries after 7, 30, 90 days
+  or one year. Turning recording off keeps the history already saved; changing the retention period
+  deletes older entries immediately.
 
 <img src="docs/assets/confirm.png" width="900" alt="DAVE dark confirmation dialog for clearing browsing history" />
 
@@ -205,7 +224,7 @@ links, browsing history, downloads, recording, bookmarks, player shortcuts and t
 `Ctrl+Shift+Delete` clear cache · `F1` user guide · `Esc` close dialogs.
 
 Clean player: **Space**/**K** play or pause · **Left**/**Right** seek 5 seconds · **Up**/**Down** volume ·
-**F** fullscreen · **M** mute · **P** picture in picture.
+**F** fullscreen · **M** mute · **P** picture in picture · **J**/**L** seek 10 seconds.
 
 ## Languages
 

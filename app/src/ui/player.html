@@ -68,6 +68,10 @@
     #msg p { margin: 0; font-size: 13px; color: #8b9cb3; line-height: 1.9; max-width: 480px; }
     #msg code { display: block; margin-top: 14px; font-size: 11px; color: #6d7f97; word-break: break-all; direction: ltr; }
     #msg-actions { display: flex; gap: 8px; justify-content: center; margin-top: 16px; }
+    .msg-details { margin: 14px auto 0; max-width: 480px; text-align: start; font-size: 11px; color: #6d7f97; }
+    .msg-details summary { cursor: pointer; color: #8498b1; font-size: 11px; }
+    .msg-details code { margin-top: 8px; }
+    .msg-details.hidden { display: none; }
   </style>
 </head>
 <body>
@@ -97,7 +101,7 @@
 
     <div id="video-wrap">
       <video id="video" controls playsinline preload="metadata"></video>
-      <div id="hint" data-i18n="player.hint">Space/K = play/pause · ←/→ = seek 5s · ↑/↓ = volume · F = fullscreen · M = mute · P = PiP</div>
+      <div id="hint" data-i18n="player.hint">Space/K = play/pause · ←/→ = seek 5s · J/L = seek 10s · ↑/↓ = volume · F = fullscreen · M = mute · P = PiP</div>
       <div id="resume" class="hidden" role="group" aria-live="polite">
         <div class="resume-copy">
           <strong data-i18n="player.resumeTitle">Continue watching?</strong>
@@ -124,7 +128,10 @@
             <button id="msg-copy" class="btn" type="button" data-i18n="player.copy">Copy link</button>
             <button id="msg-back" class="btn" type="button" data-i18n="player.back">Back</button>
           </div>
-          <code id="msg-url"></code>
+          <details id="msg-details" class="msg-details hidden">
+            <summary data-i18n="player.details">Technical details</summary>
+            <code id="msg-url"></code>
+          </details>
         </div>
       </div>
     </div>

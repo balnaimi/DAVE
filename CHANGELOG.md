@@ -4,6 +4,65 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.12.0] — 2026-12-30
+
+### Features
+- **Faster repeat playback.** DAVE now remembers which request profile — the
+  page's browser identity with or without a referer — works for each media
+  server and tries it first for later manifests and segments. If a server's
+  requirements change, the other profiles are still tried and the winning one
+  is updated. This stops every segment from repeating the same failed
+  identity/referer attempts and applies to both playlist inspection and the
+  media proxy.
+- **Smart Retry for expired links.** When a signed link expires, Retry in the
+  clean player now goes back to the source page so the site's own player
+  requests a fresh link, then reopens the clean player with the new link and
+  resumes at the saved position. A notice explains that play may need to be
+  pressed on the page; the wait lasts up to 90 seconds and stops as soon as a
+  new link appears. The saved per-video key is preserved so the position and
+  audio/subtitle choices carry over. Errors without a source page still reload
+  as before.
+- **Continue watching.** A new toolbar button lists unfinished videos with
+  their title, stop position, total duration, progress bar and last update.
+  Resume opens the clean player at the saved position, × removes one entry,
+  and Clear list asks for confirmation in DAVE's themed dialog. Only positions
+  the player can actually resume (at least 10 seconds in and 10 seconds left)
+  are listed. Saved positions now also keep the source page, title, link,
+  referrer and type so the list and the Resume action survive a restart.
+- **Per-video audio and subtitle preferences.** The clean player remembers the
+  chosen audio track and subtitle track (or "Off", or a subtitle found on the
+  page) for each video. Choices are stored in `player-prefs.json` for up to
+  180 days (at most 500 videos), sent through the token-gated
+  `bvmedia://prefs` route and matched by language, label, roles and channels.
+  An "Off" choice continues to stop subtitles even when tracks load after the
+  metadata.
+- **Browsing-history privacy.** Settings → Privacy now has **Save browsing
+  history** and **Automatically delete browsing history** (keep until cleared,
+  or delete after 7, 30, 90 days or one year). Turning recording off keeps
+  what is already saved; choosing a retention removes older entries
+  immediately. History remains local to the DAVE profile.
+- **Hardware acceleration controls.** Settings → Performance has a **Use
+  hardware acceleration (GPU)** switch, applied after restart, and the About
+  section shows whether hardware video decoding is active. The option is read
+  before Electron starts its GPU process so it takes effect on the next
+  launch. Default remains on.
+- **Clean-player polish.** The header and window title now show the video's own
+  title instead of "Clean view". Technical error details are collapsed behind
+  **Technical details**. **J** and **L** seek 10 seconds back or forward, and
+  the on-screen hint and user guide list the new keys.
+
+### Tests and documentation
+- Added audit coverage for profile caching, smart link refresh, continue
+  watching (storage, API, dialog, removal and resume), the preferences
+  round-trip, audio and subtitle restoration, history recording and retention
+  settings, the hardware-acceleration setting and GPU status, the player title,
+  J/L keys and collapsed error details.
+- The installed build passes **122/122** audit checks and the UI test. README,
+  the website, English and Arabic guide text, documentation screenshots, and
+  the version references were updated.
+
+---
+
 ## [5.11.2] — 2026-12-30
 
 ### Fixes

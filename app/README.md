@@ -35,7 +35,9 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
   Same-host audio files (interface sounds) are hidden when that succeeds.
 - Custom privileged scheme `bvmedia://` proxy for media (token-gated, cookie copying, browser identity
   with Chrome fallback, and referer/origin/bare header profiles). The clean player's HLS and DASH
-  requests are routed through it by Shaka Player.
+  requests are routed through it by Shaka Player. The winning profile for a server+referer identity is
+  remembered in memory and tried first on later requests; a failure still falls back through the
+  remaining profiles and updates the cache.
 - Ad blocking engine: `@ghostery/adblocker`; never blocks media URLs or verification infrastructure.
   Anti-ad-blocker overlays are removed in the renderer and scrolling is restored while the same engine
   keeps blocking ads and trackers. There is no site-allow path.
@@ -49,6 +51,10 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
   - Optional split at source-switch boundaries via `record:split` (`-ss` after `-i`, then stream copy).
   - Sidecar `*.segments.json` stores boundaries.
 - Localisation: `require('./ui/locales.js')`; `t(key)` for context menus and dialogs, selected by `settings.lang`.
+- Hardware acceleration: `settings.hardwareAcceleration` (default on) is read from the profile before the
+  `ready` event calls `app.disableHardwareAcceleration()`, so turning it off applies on the next launch.
+  `settings:get` reports `gpu.videoDecode`/`gpu.gpuCompositing` from `app.getGPUFeatureStatus()` for the
+  Settings status row. The UI test persists the switch; `--smoke` reports the decoder status.
 
 ## UI (`src/ui/`)
 
@@ -92,7 +98,8 @@ and its persistence, picture-in-picture, media browser-identity and Chrome fallb
 clean-player fullscreen, subtitle discovery and local subtitle loading, resume playback positions,
 update checking and verified update downloads, browser user-agent stability, browsing history
 recording/search/removal, themed confirmation dialogs, automatic anti-adblock bypass with no allow-ads prompt, latest-link
-collapsing, player keyboard focus and seeking, proxy security, cookies, downloads UI, recording + split,
+collapsing, player keyboard focus and seeking (including J/L), profile caching, smart link refresh,
+continue watching, per-video preferences, history privacy, GPU status, proxy security, cookies, downloads UI, recording + split,
 download history, settings persistence, and language switching (including the toolbar button).
 
 Update checks use GitHub's latest-release API. Set `DAVE_UPDATE_FEED` to a local URL to test against a
@@ -113,12 +120,31 @@ persistence, automatic retry, and resume integrity.
 ## Clean-player state, engine and subtitles
 
 The player talks to the main process through the `bvmedia://` scheme. `meta`
-returns the saved position and subtitles collected for the page; `position`
-saves or clears the position for a page/title key. Positions live in
-`positions.json` in the profile. The player asks for a saved position before
-autoplay, keeps the video paused, and offers Resume or Start over. It reports
-the position every five seconds and on pause, and clears it when the video
-ends.
+returns the saved position, subtitles collected for the page, playback speed and
+per-video preferences; `position` saves or clears the position for a page/title
+key. Positions live in `positions.json` in the profile. The player asks for a
+saved position before autoplay, keeps the video paused, and offers Resume or
+Start over. It reports the position every five seconds and on pause, and clears
+it when the video ends. Position records also carry the source page, title,
+stream URL, referrer and type. `watch:list`, `watch:remove` and `watch:clear`
+power the Continue watching window; the list only includes records with at
+least 10 seconds played and 10 seconds left, matching the player's resume rule.
+
+Audio and subtitle choices are stored per video in `player-prefs.json` (max 500
+records, 180-day TTL) by SHA-1 of the watch key. The token-gated
+`bvmedia://prefs` POST route accepts `audio` and `subtitle` patches; `meta`
+returns the saved preferences. Audio matching uses language, label, roles and
+channels; subtitle matching uses label/language/kind, a page-subtitle URL, or
+"off". An "off" preference is re-applied whenever the player adds or
+auto-selects a text track so a late-loading track cannot turn subtitles back on.
+
+The error screen's Retry calls `bvmedia://refresh`. That route validates the
+source page, sends `player:refresh` to the main window and limits the wait to 90
+seconds. The renderer navigates back to the source page, and once that page
+requests a fresh stream the pending refresh opens the player with the original
+watch key and `resume=1`. A toast tells the user to press play if the page does
+not start the video by itself. Without a source page, Retry falls back to a
+normal reload.
 
 Adaptive playback uses **Shaka Player 5.4.0** without its UI bundle
 (`src/ui/vendor/shaka-player.compiled.js`), so the player page keeps DAVE's own
@@ -159,7 +185,10 @@ in the profile, de-duplicated by URL, capped at 1000, and sorted by most recent
 visit. The History window uses `browsing:history`, `browsing:history-remove`, and
 `browsing:history-clear`. Ctrl+H is handled by the main-process
 `before-input-event` hook and delivered as `history:toggle`, so it works from
-the main window and the embedded page.
+the main window and the embedded page. `settings.recordHistory` (default true)
+stops new records without deleting existing ones; `settings.historyRetentionDays`
+is one of 0/7/30/90/365 and prunes older entries the moment it is changed.
+`readBrowseHistory()` applies retention whenever it loads the file.
 
 The audit snapshots the existing history, runs its browsing-history checks, and
 restores the snapshot before exit so test pages do not remain in the list.
@@ -188,9 +217,10 @@ old allow-ads UI and strings remain.
 Video cards are sorted newest-first within each page group. The newest card receives the Latest badge;
 older cards are hidden until the group's "Show earlier links" toggle is opened. When the clean player
 `player.html` finishes loading, the renderer calls `view.focus()`, so its document-level keyboard handler
-works immediately: Space/K plays or pauses, Left/Right seeks five seconds, Up/Down changes volume, F
-toggles fullscreen, and M mutes. Modified shortcuts are ignored and seek targets are clamped to the
-media duration.
+works immediately: Space/K plays or pauses, Left/Right seeks five seconds, J/L seeks ten seconds,
+Up/Down changes volume, F toggles fullscreen, M mutes, and P toggles picture-in-picture. Modified
+shortcuts are ignored and seek targets are clamped to the media duration. The header shows the video's
+own title. Error messages keep the technical code and URL in a closed `<details>` element.
 
 Refreshed HLS playlists whose normalized URL matches an existing visible card create a fresh card and
 hide the old one, so an expired URL is not reused while a fresh token is available. The audit covers
@@ -207,7 +237,9 @@ Some signed media links are tied to the browser's own user agent. The `bvmedia:/
 playlist inspection therefore try the page browser's identity first and fall back to `CHROME_UA` for
 CDNs that reject an Electron user agent. `yt-dlp` and update checks continue to use `CHROME_UA`.
 The audit serves one playlist that accepts only the browser user agent and another that accepts only
-the Chrome user agent, so both paths are exercised.
+the Chrome user agent, so both paths are exercised. It also checks that once the Chrome profile
+succeeds for a server, later requests go straight to it instead of retrying the browser profile each
+time.
 
 ## Versioning
 
