@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.11.1-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.11.2-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -173,6 +173,8 @@ links, browsing history, downloads, recording, bookmarks, player shortcuts and t
   that page stay tucked under **Show earlier links**. When the same HLS playlist is detected again with
   a fresh token, its card uses the new token instead of leaving a stale copy. If the player reports an
   expired link, go back, reload the page, and choose the **Latest** link.
+- The clean player uses the same browser identity as the embedded page, so signed links that work in
+  the page also work in the player. Genuinely expired links still show the reload message.
 
 ### Sites that hide content while ad blocking is on
 

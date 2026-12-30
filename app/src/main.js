@@ -46,9 +46,9 @@ const CHROME_UA =
 // Browser pages intentionally keep Electron's native user agent. Rewriting it to
 // a plain Chrome UA makes Cloudflare Turnstile fail: the top-level page and the
 // cross-origin challenge frame then present different identities, and the
-// challenge can loop forever after the checkbox is pressed. CHROME_UA is still
-// used for non-browser fetches (media proxy, yt-dlp), where a Chrome string is
-// expected.
+// challenge can loop forever after the checkbox is pressed. Media requests try
+// the browser's own identity first, then fall back to CHROME_UA; yt-dlp and
+// update checks still use the Chrome string.
 
 const fileExists = (p) => { try { fs.accessSync(p); return true; } catch { return false; } };
 const YTDLP = fileExists(path.join(BIN_DIR, 'yt-dlp')) ? path.join(BIN_DIR, 'yt-dlp') : 'yt-dlp';
@@ -1115,16 +1115,12 @@ async function fetchPlaylistText(url, referer) {
     if (jar.length) cookie = jar.map((c) => `${c.name}=${c.value}`).join('; ');
   } catch { /* ignore */ }
 
-  const base = { 'user-agent': CHROME_UA, accept: '*/*' };
-  if (cookie) base.cookie = cookie;
-  const profiles = [];
-  if (referer) {
-    const full = { ...base, referer };
-    try { full.origin = new URL(referer).origin; } catch { /* ignore */ }
-    profiles.push(full);
-    profiles.push({ ...base, referer });
-  }
-  profiles.push(base);
+  const base = new Headers({ accept: '*/*' });
+  if (cookie) base.set('cookie', cookie);
+  const browserUA = (() => {
+    try { return browsing.getUserAgent(); } catch { return ''; }
+  })();
+  const profiles = mediaHeaderProfiles(base, referer, browserUA);
 
   for (const headers of profiles) {
     try {
@@ -1143,6 +1139,39 @@ async function fetchPlaylistText(url, referer) {
     }
   }
   return '';
+}
+
+/**
+ * Builds request profiles that mimic the page player's own media requests.
+ * Signed URLs can be bound to the browser User-Agent, so try that identity
+ * first. Keep a plain Chrome identity as a fallback for CDNs that reject an
+ * Electron/DAVE user agent.
+ */
+function mediaHeaderProfiles(baseHeaders, referer, browserUA) {
+  const base = new Headers(baseHeaders);
+  base.delete('user-agent');
+  const identities = [];
+  const primary = String(browserUA || '').trim();
+  if (primary) identities.push(primary);
+  if (!identities.includes(CHROME_UA)) identities.push(CHROME_UA);
+
+  const profiles = [];
+  for (const userAgent of identities) {
+    const headers = new Headers(base);
+    headers.set('user-agent', userAgent);
+    if (referer) {
+      const full = new Headers(headers);
+      full.set('referer', referer);
+      try { full.set('origin', new URL(referer).origin); } catch { /* ignore */ }
+      profiles.push(full);
+
+      const refOnly = new Headers(headers);
+      refOnly.set('referer', referer);
+      profiles.push(refOnly);
+    }
+    profiles.push(headers);
+  }
+  return profiles;
 }
 
 /** Detects whether a URL is a quality manifest and hides its child variants */
@@ -1434,10 +1463,9 @@ function attachMediaProxy(ses) {
 
     const baseHeaders = new Headers();
     for (const [key, value] of request.headers) {
-      if (/^(host|origin|referer|sec-fetch-.*|cookie)$/i.test(key)) continue;
+      if (/^(host|origin|referer|sec-fetch-.*|cookie|user-agent)$/i.test(key)) continue;
       baseHeaders.set(key, value);
     }
-    baseHeaders.set('user-agent', CHROME_UA);
 
     // Browsing-session cookies are copied manually because the request comes from an isolated session
     try {
@@ -1449,19 +1477,11 @@ function attachMediaProxy(ses) {
       if (cookie) baseHeaders.set('cookie', cookie);
     } catch { /* ignore */ }
 
-    // Some CDNs break with Origin/Referer — try three header profiles progressively
-    const profiles = [];
-    if (referer) {
-      const full = new Headers(baseHeaders);
-      full.set('referer', referer);
-      try { full.set('origin', new URL(referer).origin); } catch { /* ignore */ }
-      profiles.push(full);
-
-      const refOnly = new Headers(baseHeaders);
-      refOnly.set('referer', referer);
-      profiles.push(refOnly);
-    }
-    profiles.push(new Headers(baseHeaders));
+    // Some CDNs break with Origin/Referer, and some signed links require the
+    // page player's own identity. Try the browser UA first, then Chrome.
+    const browserUA = String(request.headers.get('user-agent') || '').trim()
+      || (() => { try { return ses.getUserAgent(); } catch { return ''; } })();
+    const profiles = mediaHeaderProfiles(baseHeaders, referer, browserUA);
 
     let lastError = null;
     let lastResponse = null;
@@ -4640,6 +4660,102 @@ async function runAudit() {
       try { if (hlsBmpServer) hlsBmpServer.close(); } catch { /* ignore */ }
     }
 
+    /* ---------- 7c-2b) Player: media requests keep the page identity ---------- */
+    let uaServer = null;
+    try {
+      const http = require('node:http');
+      const uaDir = path.join(APP_ROOT, 'test', 'hls-bmp');
+      const seenPlaylistUa = { browser: [], chrome: [] };
+      uaServer = http.createServer((req, res) => {
+        const reqUrl = new URL(req.url, 'http://127.0.0.1');
+        const parts = reqUrl.pathname.split('/').filter(Boolean);
+        const mode = parts[0];
+        const name = decodeURIComponent(parts[1] || '');
+        if (!['browser', 'chrome'].includes(mode) || !/^(?:playlist\.m3u8|seg-\d{3})$/.test(name)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        if (name === 'playlist.m3u8') {
+          const ua = String(req.headers['user-agent'] || '');
+          seenPlaylistUa[mode].push(ua);
+          const expected = mode === 'browser' ? browsingUa : CHROME_UA;
+          if (ua !== expected) {
+            res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+            res.end('identity rejected');
+            return;
+          }
+        }
+        let data;
+        try { data = fs.readFileSync(path.join(uaDir, name)); } catch {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          'content-type': name === 'playlist.m3u8'
+            ? 'application/vnd.apple.mpegurl' : 'image/bmp',
+          'content-length': data.length,
+          'cache-control': 'no-store',
+        });
+        res.end(data);
+      });
+      const uaPort = await new Promise((resolve) => {
+        uaServer.listen(0, '127.0.0.1', () => resolve(uaServer.address().port));
+      });
+      const uaBase = `http://127.0.0.1:${uaPort}/`;
+      const uaProbe = async (mode, title) => {
+        const key = `audit-ua-${mode}-${auditStamp}`;
+        const url = 'file://' + path.join(UI_DIR, 'player.html')
+          + `?src=${encodeURIComponent(uaBase + mode + '/playlist.m3u8')}`
+          + '&type=hls&ref=' + encodeURIComponent(uaBase + mode + '/')
+          + '&title=' + encodeURIComponent(title)
+          + '&key=' + encodeURIComponent(key)
+          + '&t=' + MEDIA_TOKEN;
+        await view(url);
+        let probe = {};
+        for (let i = 0; i < 80; i += 1) {
+          await sleep(250);
+          try {
+            probe = await guestWc().executeJavaScript(`(() => {
+              const v = document.querySelector('video');
+              if (!v) return {};
+              return {
+                playing: !v.paused && v.currentTime > 0,
+                ready: v.readyState,
+                width: v.videoWidth,
+                duration: Math.round(v.duration),
+                engine: Boolean(window.shaka && window.shaka.Player),
+                message: document.getElementById('msg').classList.contains('show')
+                  ? document.getElementById('msg-title').textContent : '',
+              };
+            })()`);
+          } catch (e) { probe = { error: String((e && e.message) || e).slice(0, 160) }; }
+          if (probe && probe.playing && probe.width > 0) break;
+          if (probe && probe.message) break;
+        }
+        await guestWc().executeJavaScript(`(() => { const v = document.querySelector('video'); if (v) v.pause(); return true; })()`).catch(() => {});
+        await sleep(400);
+        clearWatchPosition(key);
+        return probe;
+      };
+      const browserProbe = await uaProbe('browser', 'Browser identity audit');
+      const chromeProbe = await uaProbe('chrome', 'Chrome identity audit');
+      add('player.ua-browser', browserProbe.playing === true && Number(browserProbe.width) > 0
+        && seenPlaylistUa.browser.includes(browsingUa),
+      { ...browserProbe, sawBrowserUa: seenPlaylistUa.browser.includes(browsingUa), requests: seenPlaylistUa.browser.length });
+      add('player.ua-chrome-fallback', chromeProbe.playing === true && Number(chromeProbe.width) > 0
+        && seenPlaylistUa.chrome.includes(CHROME_UA),
+      { ...chromeProbe, sawChromeUa: seenPlaylistUa.chrome.includes(CHROME_UA), requests: seenPlaylistUa.chrome.length });
+    } catch (e) {
+      const detail = { error: String((e && e.message) || e).slice(0, 160) };
+      add('player.ua-browser', false, detail);
+      add('player.ua-chrome-fallback', false, detail);
+    } finally {
+      try { if (uaServer && uaServer.closeAllConnections) uaServer.closeAllConnections(); } catch { /* ignore */ }
+      try { if (uaServer) uaServer.close(); } catch { /* ignore */ }
+    }
+
     /* ---------- 7c-3) Player: a 404 shows a message instead of a black screen ---------- */
     await view('file://' + path.join(UI_DIR, 'player.html')
       + '?src=' + encodeURIComponent('https://test-streams.mux.dev/x36xhzz/nope.m3u8')
@@ -4824,6 +4940,12 @@ async function runAudit() {
                 await fetch('/hls/master.m3u8').catch(() => {});
               })();
             </script>`);
+            return;
+          }
+          if (reqUrl.pathname.startsWith('/hls/')
+            && String(req.headers['user-agent'] || '') !== browsingUa) {
+            res.writeHead(403);
+            res.end();
             return;
           }
           if (reqUrl.pathname === '/hls/master.m3u8') {

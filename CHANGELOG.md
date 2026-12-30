@@ -4,6 +4,24 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.11.2] — 2026-12-30
+
+### Fixes
+- The clean player now sends media requests with the page browser's own
+  identity. Some signed HLS links are tied to the browser `User-Agent` and
+  language; the proxy was presenting a plain Chrome identity instead, so a
+  stream that played in the embedded page failed in the clean player with
+  `Shaka 1001` / HTTP 403. Media requests now try the browser identity first and
+  keep the Chrome identity as a fallback for CDNs that need it.
+- HLS playlist inspection uses the same browser-first identity and fallback, so
+  signed master playlists are still parsed into one merged quality card.
+- Added audit checks that serve one playlist accepting only the browser
+  identity and another accepting only the Chrome fallback. The HLS variant
+  dedupe fixture now requires the browser identity for playlist inspection.
+  The installed build passes **106/106** audit checks and the UI test.
+
+---
+
 ## [5.11.1] — 2026-12-30
 
 ### Fixes

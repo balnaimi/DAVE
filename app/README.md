@@ -20,7 +20,7 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
   format lookup and download use it as the Referer.
 - HLS playlist URLs are compared after dropping ephemeral auth query parameters, scoped per page, so
   token-refreshed playlists and their child variants collapse into one card. Playlist inspection tries
-  referer/origin/bare profiles with browsing cookies.
+  the browser identity with a Chrome fallback and referer/origin/bare profiles with browsing cookies.
 - Clean viewing: each video card's watch action is the primary action, and a ready notification opens the
   best stream on the current page. Auto-clean (`settings.autoCleanPlayer`, off by default) opens detected
   videos in the clean player after a short settle delay; `settings.autoCleanExcluded` keeps per-site
@@ -33,8 +33,9 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
 - Page-level fallback: when a guest page has a `<video>` element and no directly usable video request
   was sniffed, yt-dlp extracts formats from the page URL and a synthetic `page` stream card is added.
   Same-host audio files (interface sounds) are hidden when that succeeds.
-- Custom privileged scheme `bvmedia://` proxy for media (token-gated, cookie copying, three header profiles).
-  The clean player's HLS and DASH requests are routed through it by Shaka Player.
+- Custom privileged scheme `bvmedia://` proxy for media (token-gated, cookie copying, browser identity
+  with Chrome fallback, and referer/origin/bare header profiles). The clean player's HLS and DASH
+  requests are routed through it by Shaka Player.
 - Ad blocking engine: `@ghostery/adblocker`; never blocks media URLs or verification infrastructure.
   Anti-ad-blocker overlays are removed in the renderer and scrolling is restored while the same engine
   keeps blocking ads and trackers. There is no site-allow path.
@@ -87,7 +88,7 @@ npm ci
 `--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, pop-up
 blocking, playback guard rules, the clean-watch label/controls, the in-app guide and its translations, the player
 (HLS/DASH/disguised-TS/direct/error and engine selection), quality and audio menu selection, playback speed
-and its persistence, picture-in-picture, download pause/resume/persistence and automatic retry, HLS quality-variant dedupe,
+and its persistence, picture-in-picture, media browser-identity and Chrome fallback, download pause/resume/persistence and automatic retry, HLS quality-variant dedupe,
 clean-player fullscreen, subtitle discovery and local subtitle loading, resume playback positions,
 update checking and verified update downloads, browser user-agent stability, browsing history
 recording/search/removal, themed confirmation dialogs, automatic anti-adblock bypass with no allow-ads prompt, latest-link
@@ -200,8 +201,13 @@ newest/older card visibility, the earlier-links toggle, and keyboard focus plus 
 The embedded browser keeps Electron's native user agent. Do not call `session.setUserAgent` on the
 browsing partition and do not set `app.userAgentFallback`: Cloudflare Turnstile compares the top-level
 page with its cross-origin challenge frame and loops when DAVE presents a rewritten Chrome page
-identity there. `CHROME_UA` remains available for fetch/download paths (media proxy and yt-dlp) where
-a plain Chrome string is expected. The `browser.native-ua` audit check guards this behavior.
+identity there. The `browser.native-ua` audit check guards this behavior.
+
+Some signed media links are tied to the browser's own user agent. The `bvmedia://` proxy and HLS
+playlist inspection therefore try the page browser's identity first and fall back to `CHROME_UA` for
+CDNs that reject an Electron user agent. `yt-dlp` and update checks continue to use `CHROME_UA`.
+The audit serves one playlist that accepts only the browser user agent and another that accepts only
+the Chrome user agent, so both paths are exercised.
 
 ## Versioning
 
