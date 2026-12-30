@@ -5215,6 +5215,87 @@ async function runAudit() {
       clearWatchPosition(auditFileKey);
     } catch { /* ignore */ }
 
+    /* ---------- 7b2) Player: square video layout ---------- */
+    let squareServer = null;
+    let squareFile = '';
+    try {
+      const http = require('node:http');
+      squareFile = path.join(app.getPath('temp'), `bv-audit-square-${Date.now()}.mp4`);
+      const generated = FFMPEG_DIR ? await runFfmpeg(path.join(FFMPEG_DIR, 'ffmpeg'), [
+        '-y', '-v', 'error',
+        '-f', 'lavfi', '-i', 'testsrc2=size=240x240:rate=15',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=22050',
+        '-t', '1.5',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '16k', '-shortest', squareFile,
+      ]) : false;
+      if (!generated || !fs.existsSync(squareFile)) throw new Error('Could not create the square test video');
+      const squareData = fs.readFileSync(squareFile);
+      squareServer = http.createServer((req, res) => {
+        const reqUrl = new URL(req.url, 'http://127.0.0.1');
+        if (reqUrl.pathname !== '/square.mp4') { res.writeHead(404); res.end(); return; }
+        const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+        const start = m ? Number(m[1]) : 0;
+        const end = m && m[2] ? Math.min(Number(m[2]), squareData.length - 1) : squareData.length - 1;
+        if (!Number.isFinite(start) || start < 0 || start > end) { res.writeHead(416); res.end(); return; }
+        const partial = Boolean(m);
+        res.writeHead(partial ? 206 : 200, {
+          'content-type': 'video/mp4',
+          'accept-ranges': 'bytes',
+          'content-length': end - start + 1,
+          ...(partial ? { 'content-range': `bytes ${start}-${end}/${squareData.length}` } : {}),
+        });
+        if (req.method === 'HEAD') { res.end(); return; }
+        res.end(squareData.subarray(start, end + 1));
+      });
+      const squarePort = await new Promise((resolve) => {
+        squareServer.listen(0, '127.0.0.1', () => resolve(squareServer.address().port));
+      });
+      const squareKey = `audit-square-${auditStamp}`;
+      const squarePlayer = 'file://' + path.join(UI_DIR, 'player.html')
+        + '?src=' + encodeURIComponent(`http://127.0.0.1:${squarePort}/square.mp4`)
+        + '&type=file&direct=1&title=' + encodeURIComponent('Square layout')
+        + '&key=' + encodeURIComponent(squareKey) + '&t=' + MEDIA_TOKEN;
+      await view(squarePlayer);
+      await sleep(4000);
+      const squareProbe = await guestWc().executeJavaScript(`(async () => {
+        const v = document.querySelector('video');
+        const wrap = document.getElementById('video-wrap');
+        if (!v || !wrap) return { error: 'missing video' };
+        for (let i = 0; i < 40; i += 1) {
+          if (v.readyState >= 1 && v.videoWidth > 0) break;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        const vr = v.getBoundingClientRect();
+        const wr = wrap.getBoundingClientRect();
+        return {
+          width: v.videoWidth, height: v.videoHeight,
+          video: { left: vr.left, top: vr.top, right: vr.right, bottom: vr.bottom, width: vr.width, height: vr.height },
+          wrap: { left: wr.left, top: wr.top, right: wr.right, bottom: wr.bottom, width: wr.width, height: wr.height },
+          objectFit: getComputedStyle(v).objectFit,
+        };
+      })()`);
+      add('player.square-layout', squareProbe.width === 240 && squareProbe.height === 240
+        && squareProbe.video.left >= squareProbe.wrap.left - 1
+        && squareProbe.video.right <= squareProbe.wrap.right + 1
+        && squareProbe.video.top >= squareProbe.wrap.top - 1
+        && squareProbe.video.bottom <= squareProbe.wrap.bottom + 1
+        && Math.abs(squareProbe.video.width - squareProbe.wrap.width) <= 2
+        && Math.abs(squareProbe.video.height - squareProbe.wrap.height) <= 2
+        && squareProbe.objectFit === 'contain', squareProbe);
+      try {
+        await guestWc().executeJavaScript('(() => { const v = document.querySelector("video"); if (v) v.pause(); return true; })()');
+        await sleep(300);
+        clearWatchPosition(squareKey);
+      } catch { /* ignore */ }
+    } catch (e) {
+      add('player.square-layout', false, { error: String((e && e.message) || e).slice(0, 200) });
+    } finally {
+      try { if (squareServer && squareServer.closeAllConnections) squareServer.closeAllConnections(); } catch { /* ignore */ }
+      try { if (squareServer) squareServer.close(); } catch { /* ignore */ }
+      try { if (squareFile) fs.rmSync(squareFile, { force: true }); } catch { /* ignore */ }
+    }
+
     /* ---------- 7c) Player: local DASH stream ---------- */
     let dashServer = null;
     const dashKey = `audit-dash-${auditStamp}`;

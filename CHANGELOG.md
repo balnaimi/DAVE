@@ -4,6 +4,25 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.13.3] — 2026-12-30
+
+### Fixes
+- **Square and vertical videos no longer push the player out of view.** In the clean player, the
+  `<video>` now fills the video area while keeping its aspect ratio, so the full frame and the native
+  controls stay visible. Previously a square video could take its intrinsic height and extend below
+  the window, so the player only became visible after entering fullscreen. Wide videos keep their
+  letterboxing.
+- The fix applies to every aspect ratio. The top bar, Playback/Subtitles controls and sidebar
+  continue to work as before; the player controls stay at the bottom of the window.
+- Updated the in-app guide, README, developer guide, website and Arabic text.
+
+### Tests
+- The audit now generates a local 240×240 MP4, opens it in the clean player and verifies that the
+  video box fits and fills the player area and uses `object-fit: contain`. The installed build passes
+  **133/133** checks and the UI test.
+
+---
+
 ## [5.13.2] — 2026-12-30
 
 ### Fixes

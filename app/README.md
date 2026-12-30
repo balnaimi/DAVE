@@ -121,7 +121,7 @@ clean-player fullscreen, subtitle discovery and local subtitle loading, resume p
 update checking and verified update downloads, browser user-agent stability, browsing history
 recording/search/removal, themed confirmation dialogs, automatic anti-adblock bypass with no allow-ads prompt, latest-link
 collapsing, player keyboard focus and seeking (including J/L), mouse-focused player buttons and native
-video controls, profile caching, smart link refresh,
+video controls, square-video layout, profile caching, smart link refresh,
 continue watching, per-video preferences, history privacy, GPU status, tabs, session saving and tab
 shortcuts, proxy security, cookies, downloads UI, recording + split,
 download history, settings persistence, and language switching (including the toolbar button).
@@ -251,6 +251,11 @@ Mouse clicks on the player's own buttons clear focus after the click, while keyb
 it. Focus on the native `<video>` controls is cleared too, unless it arrived from Tab. Chromium's native
 controls otherwise swallow Space and the arrow keys and keep a focus ring on the clicked control; the
 audit checks both the custom Playback button and a click on the native timeline.
+
+The `<video>` fills an absolutely positioned box inside `#video-wrap` (`width`/`height` 100%,
+`object-fit: contain`). This prevents CSS grid's intrinsic sizing from giving square or vertical media
+a height larger than the window, so the full frame and the native controls stay visible. The audit
+generates a 240×240 MP4 and checks that the video box matches the player area.
 
 Refreshed HLS playlists whose normalized URL matches an existing visible card create a fresh card and
 hide the old one, so an expired URL is not reused while a fresh token is available. The audit covers
