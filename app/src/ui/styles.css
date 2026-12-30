@@ -264,6 +264,11 @@ select.chip.select option, .dark-select option { background: #0d1420; color: #e9
 }
 @keyframes cardIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 .card:hover { border-color: #24374f; box-shadow: var(--shadow-soft); }
+.card.clean-active, .card.clean-active:hover {
+  background: linear-gradient(180deg, #0e211c, #0b1715);
+  border-color: rgba(52, 211, 153, .45);
+  box-shadow: 0 0 0 1px rgba(52, 211, 153, .1), 0 10px 24px rgba(0, 0, 0, .28);
+}
 .card-top { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; min-width: 0; }
 .badge { font-size: 10px; font-weight: 700; letter-spacing: .5px; padding: 2px 7px; border-radius: 6px; text-transform: uppercase; }
 .card-latest { flex: 0 0 auto; padding: 2px 6px; border-radius: 5px; background: rgba(76, 141, 255, .2); border: 1px solid rgba(76, 141, 255, .38); color: #b9d2ff; font-size: 9.5px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; white-space: nowrap; }
@@ -329,8 +334,23 @@ select.chip.select option, .dark-select option { background: #0d1420; color: #e9
 .btn.primary { background: linear-gradient(180deg, #5b97ff, #3b7bf0); border-color: rgba(76, 141, 255, .65); color: #fff; box-shadow: 0 6px 16px rgba(59, 123, 240, .25); }
 .btn.primary:hover { filter: brightness(1.07); }
 .btn:disabled { opacity: .5; cursor: default; }
-.btn.watch { flex: 1 1 auto; justify-content: center; }
+.btn.watch { flex: 1 1 auto; justify-content: center; white-space: nowrap; }
 .btn.watch .ic { width: 13px; height: 13px; fill: currentColor; stroke: none; }
+.btn.watch.clean-active {
+  background: linear-gradient(180deg, #1f9a6f, #147257);
+  border-color: rgba(94, 234, 180, .55);
+  color: #f0fff9;
+  box-shadow: 0 6px 16px rgba(52, 211, 153, .2);
+}
+.btn.watch.clean-active:hover {
+  filter: none;
+  background: linear-gradient(180deg, #1f9a6f, #147257);
+  border-color: rgba(94, 234, 180, .55);
+}
+.btn.watch.clean-active:disabled { opacity: 1; cursor: default; }
+.btn.watch.clean-active .ic {
+  fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round;
+}
 .btn.danger { border-color: #4a2a2a; background: #2a1a1a; color: #fca5a5; }
 .btn.danger:hover { background: #3a2020; border-color: #6b3333; }
 select.quality {

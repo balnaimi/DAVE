@@ -4,6 +4,28 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.13.1] — 2026-12-30
+
+### Fixes
+- **The video card now shows when its video is already in the clean player.** Opening a
+  video changes that card's **Watch clean** button to green with a check mark and the label
+  **On clean player**; the card is highlighted and the button is disabled, so it is clear
+  that clean viewing is already active. Going back to the source page, or switching to a
+  tab that is not playing, restores **Watch clean**.
+- The player URL now carries the stream id (`sid`) so the sidebar can identify exactly which
+  card is open in the player. Older player URLs and Continue watching entries still match by
+  media URL.
+- Updated the in-app guide, README, website and Arabic text to explain the active state, and
+  added a screenshot of the card.
+
+### Tests
+- The audit now checks the active card state and that going Back restores Watch clean
+  (**130/130** checks), in addition to the original Watch clean label and button checks.
+- The UI test also checks the active card's green state, label and check icon.
+- The installed 5.13.1 build passes the full **130/130** audit and the UI test.
+
+---
+
 ## [5.13.0] — 2026-12-30
 
 ### Features

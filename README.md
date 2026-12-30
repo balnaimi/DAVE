@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.13.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.13.1-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -59,7 +59,7 @@ account, no telemetry, and no cloud service.
 | **Fresh links** | Retry on an expired link reloads the source page, waits for a new link, then reopens the clean player at the same position. |
 | **Tabs** | Independent tabs via +, Ctrl+T or the link right-click menu. Ctrl+Tab and Ctrl+1–9 switch tabs, Ctrl+W closes one, and open tabs are restored on the next start. |
 | **Subtitles** | Lists subtitle tracks found in the stream or page, and loads local `.srt` / `.vtt` files. |
-| **Clean viewing** | The watch action is primary, a ready notice opens the best video in one click, and Settings can open detected videos automatically with per-site exceptions. |
+| **Clean viewing** | The watch action is primary, a ready notice opens the best video in one click, and Settings can open detected videos automatically with per-site exceptions. An open video's card shows **On clean player**. |
 | **Browsing history** | Every page you visit is saved locally in a searchable history, opened from the toolbar or with `Ctrl+H`. Settings → Privacy can stop recording or delete history automatically after 7, 30, 90 days or one year. |
 | **Performance** | Hardware video decoding is on by default; Settings → Performance can turn GPU acceleration off after a restart and shows the decoder status. |
 | **Downloads** | Merges audio and video, supports pause/resume, persists unfinished jobs across restarts, retries network failures, and saves sequential file names. |
@@ -133,8 +133,9 @@ Pinned runtime components (latest stable at release time):
 
 1. Browse to a page with media and play it for a moment.
 2. Use **Watch clean** on the video card (or in the ready notice) to watch in the clean player. Nothing
-   is downloaded. If a signed link has expired, press **Retry** in the player; DAVE returns to the
-   source page for a fresh link and resumes at your position.
+   is downloaded. While the video is open, that card's button turns green and reads **On clean player**;
+   return to the source page to see **Watch clean** again. If a signed link has expired, press **Retry**
+   in the player; DAVE returns to the source page for a fresh link and resumes at your position.
 3. The **Continue watching** button in the toolbar lists unfinished videos. Use **Resume** to continue,
    or remove entries with **×**; **Clear list** asks for confirmation.
 4. To save a copy, open the **Links** panel, choose a quality, and press **Download**. If the page exposes
@@ -165,7 +166,9 @@ recording, bookmarks, hardware acceleration, player shortcuts and troubleshootin
 ### Clean viewing
 
 - **Watch clean** opens the current video in the built-in player, away from the site's scripts and overlays.
-  The ready notice appears automatically when a video is detected.
+  The ready notice appears automatically when a video is detected. While that video is open, its card's
+  button turns green, shows a check and reads **On clean player**; returning to the source page restores
+  **Watch clean**.
 - **HLS and DASH** streams play in the clean player through Shaka Player. Direct files use the native
   video element. The player library is bundled locally, so playback does not need a CDN.
 - Settings → **Open videos in the clean player automatically** makes detected videos switch to the clean
@@ -197,6 +200,12 @@ recording, bookmarks, hardware acceleration, player shortcuts and troubleshootin
 - The clean player uses the same browser identity as the embedded page, so signed links that work in
   the page also work in the player. For subsequent requests DAVE remembers which identity and
   referer profile worked for each media server and tries it first.
+
+<p align="center">
+  <img src="docs/assets/clean-active.png" width="390" alt="A video card highlighted in green with an On clean player button while its video is open" />
+  <br />
+  <sub>While a video is open in the clean player, its card’s button reads <strong>On clean player</strong>.</sub>
+</p>
 
 ### Tabs and session restore
 

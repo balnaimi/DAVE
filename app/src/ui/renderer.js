@@ -408,6 +408,7 @@ function attachTabEvents(tab) {
       updateGroupStates();
       updateStar();
       updateLoadingUi();
+      updateCleanPlayerCards();
     }
     // Restore this page's links if discovered before (after refresh or back)
     if (url && url !== 'about:blank' && !isPlayerUrl(url)) {
@@ -433,6 +434,7 @@ function attachTabEvents(tab) {
       playerPageKey = tab.playerPageKey;
       address.value = isStartUrl(url) ? '' : (isPlayerUrl(url) ? t('address.playerLabel') : url);
       syncNav();
+      updateCleanPlayerCards();
     }
     updateTabLabel(tab);
     scheduleSessionSave();
@@ -591,6 +593,7 @@ function syncActiveTabUi() {
   updateCounters();
   updateLoadingUi();
   updateTabStripSelection();
+  updateCleanPlayerCards();
 }
 
 function activateTab(tab, { focusView = true } = {}) {
@@ -886,6 +889,62 @@ function currentPageKey() {
     if (isPlayerUrl(url) && playerPageKey) return playerPageKey;
     return pageKey(url);
   } catch { return ''; }
+}
+
+function activeCleanPlayerStreamId() {
+  if (!view) return '';
+  let raw = '';
+  try { raw = view.getURL(); } catch { return ''; }
+  if (!isPlayerUrl(raw)) return '';
+  let params;
+  try { params = new URL(raw).searchParams; } catch { return ''; }
+  const sid = params.get('sid') || '';
+  if (sid) {
+    const chosen = streams.get(sid);
+    if (chosen && !chosen.hidden) return sid;
+  }
+  // Older player URLs and Continue watching have no sid. Match the media URL
+  // against ordinary cards and against a page card's playable formats.
+  const src = params.get('src') || '';
+  if (!src) return '';
+  const page = params.get('page') || '';
+  let pageMatch = '';
+  for (const [id, stream] of streams) {
+    if (!stream || stream.hidden) continue;
+    if (stream.url === src) return id;
+    if (stream.kind !== 'page') continue;
+    const formats = stream.pageFormats || {};
+    const urls = Array.isArray(formats.formats) ? formats.formats.map((f) => f && f.url) : [];
+    if (formats.direct === src || urls.includes(src)) {
+      if (!pageMatch || stream.url === page) pageMatch = id;
+    }
+  }
+  return pageMatch;
+}
+
+/** Reflects the active clean player on its card, so Watch clean is not pressed twice. */
+function updateCleanPlayerCards() {
+  if (!streamList) return;
+  const activeId = activeCleanPlayerStreamId();
+  for (const card of streamList.querySelectorAll('.card')) {
+    const watch = card.querySelector('.btn.watch');
+    if (!watch) continue;
+    const isActive = Boolean(activeId) && card.dataset.id === activeId;
+    card.classList.toggle('clean-active', isActive);
+    watch.classList.toggle('clean-active', isActive);
+    watch.disabled = isActive;
+    const label = watch.querySelector('span');
+    const icon = watch.querySelector('use');
+    if (isActive) {
+      if (label) i18nText(label, 'card.watchingClean');
+      if (icon) icon.setAttribute('href', '#i-check');
+      i18nTitle(watch, 'card.watchingTitle');
+    } else {
+      if (label) i18nText(label, 'card.watchClean');
+      if (icon) icon.setAttribute('href', '#i-play');
+      i18nTitle(watch, 'card.watchTitle');
+    }
+  }
 }
 
 function timeAgo(ts) {
@@ -1188,6 +1247,8 @@ function openPlayer(stream, options = {}) {
   url.searchParams.set('ref', stream.frameUrl || stream.pageUrl || view.getURL() || '');
   url.searchParams.set('page', page);
   url.searchParams.set('title', options.title || stream.pageTitle || (() => { try { return view.getTitle() || ''; } catch { return ''; } })());
+  // Lets the sidebar mark the card whose video is already open in the clean player.
+  if (stream.id) url.searchParams.set('sid', String(stream.id));
   url.searchParams.set('t', playerToken);
   if (options.key) url.searchParams.set('key', options.key);
   if (options.resume) url.searchParams.set('resume', '1');
@@ -1689,6 +1750,7 @@ function addStream(stream) {
   updateGroupStates();
   pruneGroups();
   updateCounters();
+  updateCleanPlayerCards();
 
   btnStreams.classList.remove('pulse');
   void btnStreams.offsetWidth;

@@ -28,6 +28,10 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
   best stream on the current page. Auto-clean (`settings.autoCleanPlayer`, off by default) opens detected
   videos in the clean player after a short settle delay; `settings.autoCleanExcluded` keeps per-site
   exceptions. Stream re-detection and page reloads also trigger the auto-clean decision.
+  The player URL carries `sid` (the stream id), so the renderer marks the matching card while its video
+  is open: the button becomes green with a check and the `card.watchingClean` label, and is disabled.
+  Returning to the source page, or switching to a tab that is not playing, restores `card.watchClean`.
+  Older player URLs and Continue watching entries are matched by media URL.
 - Playback protection: page pop-ups are denied and remembered (optional Open action), and page-initiated
   main-frame navigations and redirects to other sites are blocked while a video stream is armed
   (`mediaGuards`, one entry per guest webContents). DAVE's own toolbar navigation uses an explicit allow token; media, same-site transitions
@@ -109,7 +113,8 @@ npm ci
 ```
 
 `--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, pop-up
-blocking, playback guard rules, the clean-watch label/controls, the in-app guide and its translations, the player
+blocking, playback guard rules, the clean-watch label/controls, the active clean-player card and its return
+to Watch clean, the in-app guide and its translations, the player
 (HLS/DASH/disguised-TS/direct/error and engine selection), quality and audio menu selection, playback speed
 and its persistence, picture-in-picture, media browser-identity and Chrome fallback, download pause/resume/persistence and automatic retry, HLS quality-variant dedupe,
 clean-player fullscreen, subtitle discovery and local subtitle loading, resume playback positions,

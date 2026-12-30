@@ -3990,7 +3990,14 @@ async function runUiTest() {
     const view = document.getElementById('view');
     btn.click();
     await new Promise((r) => setTimeout(r, 1500));
-    return view.getURL().includes('player.html');
+    const activeBtn = document.querySelector('.card.clean-active .btn.watch');
+    const activeLabel = activeBtn ? activeBtn.querySelector('span') : null;
+    const activeIcon = activeBtn ? activeBtn.querySelector('use') : null;
+    return view.getURL().includes('player.html')
+      && /[?&]sid=/.test(view.getURL())
+      && Boolean(activeBtn && activeBtn.disabled)
+      && Boolean(activeLabel && activeLabel.getAttribute('data-i18n') === 'card.watchingClean')
+      && Boolean(activeIcon && activeIcon.getAttribute('href') === '#i-check');
   })()`) : true;
 
   const sidebarOk = await ui("Boolean(document.getElementById('sidebar') && document.getElementById('stream-list') && document.getElementById('dl-list'))");
@@ -5694,6 +5701,54 @@ async function runAudit() {
       return after.includes('player.html') && after !== before;
     })()`);
     add('ui.watch-button', watchOk === true);
+
+    const cleanCardProbe = await ui(`(async () => {
+      const active = document.querySelector('.card.clean-active');
+      const btn = active ? active.querySelector('.btn.watch') : null;
+      const span = btn ? btn.querySelector('span') : null;
+      const icon = btn ? btn.querySelector('use') : null;
+      const view = document.getElementById('view');
+      const url = view.getURL();
+      const result = {
+        urlIsPlayer: url.includes('player.html'),
+        hasSid: /[?&]sid=/.test(url),
+        activeId: active ? active.dataset.id : '',
+        activeCount: document.querySelectorAll('.card.clean-active').length,
+        labelKey: span ? span.getAttribute('data-i18n') : '',
+        label: span ? span.textContent.trim() : '',
+        titleKey: btn ? btn.getAttribute('data-i18n-title') : '',
+        disabled: btn ? btn.disabled === true : false,
+        icon: icon ? icon.getAttribute('href') : '',
+        buttonActive: Boolean(btn && btn.classList.contains('clean-active')),
+        othersNormal: [...document.querySelectorAll('.card:not(.clean-active) .btn.watch')].every((b) => {
+          const label = b.querySelector('span');
+          const use = b.querySelector('use');
+          return !b.disabled && label && label.getAttribute('data-i18n') === 'card.watchClean'
+            && use && use.getAttribute('href') === '#i-play';
+        }),
+      };
+      const back = document.getElementById('btn-back');
+      if (back) back.click(); else { window.blobVideo.allowNavigation(); view.goBack(); }
+      for (let i = 0; i < 40 && view.getURL().includes('player.html'); i++) await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 500));
+      const backCard = [...document.querySelectorAll('.card')].find((c) => c.dataset.id === result.activeId) || null;
+      const backBtn = backCard ? backCard.querySelector('.btn.watch') : null;
+      const backSpan = backBtn ? backBtn.querySelector('span') : null;
+      const backIcon = backBtn ? backBtn.querySelector('use') : null;
+      result.backUrl = view.getURL();
+      result.reverted = Boolean(backBtn && !backBtn.disabled
+        && backSpan && backSpan.getAttribute('data-i18n') === 'card.watchClean'
+        && backIcon && backIcon.getAttribute('href') === '#i-play'
+        && !document.querySelector('.card.clean-active'));
+      return result;
+    })()`);
+    add('ui.clean-card-active', cleanCardProbe.urlIsPlayer === true && cleanCardProbe.hasSid === true
+      && Boolean(cleanCardProbe.activeId) && cleanCardProbe.activeCount === 1
+      && cleanCardProbe.labelKey === 'card.watchingClean' && cleanCardProbe.label.length > 0
+      && cleanCardProbe.titleKey === 'card.watchingTitle' && cleanCardProbe.disabled === true
+      && cleanCardProbe.icon === '#i-check' && cleanCardProbe.buttonActive === true
+      && cleanCardProbe.othersNormal === true, cleanCardProbe);
+    add('ui.clean-card-revert', cleanCardProbe.reverted === true && cleanCardProbe.backUrl.includes('player.html') === false, cleanCardProbe);
 
     let cacheResult = null;
     try {
