@@ -11,14 +11,14 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.12.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.13.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
 <p align="center">
-  <img src="docs/assets/screenshot.png" width="900" alt="DAVE main window with the media links sidebar and the embedded browser" />
+  <img src="docs/assets/screenshot.png" width="900" alt="DAVE main window with its tab strip, media links sidebar and the embedded browser" />
   <br />
-  <sub>The DAVE window — media links on the left, the embedded browser on the right.</sub>
+  <sub>The DAVE window — tabs at the top, media links on the left, the embedded browser on the right.</sub>
 </p>
 
 ---
@@ -31,14 +31,16 @@ The player supports quality selection, playback speed, audio tracks, picture-in-
 remembers where you stopped, and remembers your audio and subtitle choices for each video. A
 **Continue watching** list keeps unfinished videos one click away, and **Retry** renews an expired
 link from the source page and returns you to the same position. Downloads can be paused and resumed,
-including after a restart.
+including after a restart. Tabs keep independent pages side by side, and the tabs you leave open are
+restored when DAVE starts again.
 While a video is present it also blocks page pop-ups and off-site page redirects. It includes a recorder
 for audio that a page plays through an in-browser media pipeline, an ad blocker that also bypasses
 anti-ad-blocker notices, bookmarks, browsing and
 download history with privacy controls, and a built-in user guide. Settings also show whether
-hardware video decoding is active and can turn GPU acceleration off when a driver misbehaves. The only automatic network request is a GitHub release check, which
-can be turned off in Settings → Updates; it sends no account or usage data. Your media, settings,
-cookies, bookmarks, browsing history, download state, and watch positions stay on your computer: there is no
+hardware video decoding is active and can turn GPU acceleration off when a driver misbehaves. On startup
+DAVE restores the active saved tab and checks GitHub for a newer release; the check can be turned off
+in Settings → Updates and sends no account or usage data. Your media, settings,
+cookies, bookmarks, browsing history, download state, watch positions, per-video preferences and the open-tab session stay on your computer: there is no
 account, no telemetry, and no cloud service.
 
 > **DAVE is intended for personal use and learning.** Use it only with media you own or are otherwise
@@ -55,6 +57,7 @@ account, no telemetry, and no cloud service.
 | **Clean player** | Plays HLS, DASH and direct media through Shaka Player, with quality, speed, audio and picture-in-picture controls, no site scripts or overlays, and remembers your place plus audio and subtitle choices per video. |
 | **Continue watching** | Lists unfinished videos with progress. Resume from the saved position, remove entries, or clear the list with a confirmation dialog. |
 | **Fresh links** | Retry on an expired link reloads the source page, waits for a new link, then reopens the clean player at the same position. |
+| **Tabs** | Independent tabs via +, Ctrl+T or the link right-click menu. Ctrl+Tab and Ctrl+1–9 switch tabs, Ctrl+W closes one, and open tabs are restored on the next start. |
 | **Subtitles** | Lists subtitle tracks found in the stream or page, and loads local `.srt` / `.vtt` files. |
 | **Clean viewing** | The watch action is primary, a ready notice opens the best video in one click, and Settings can open detected videos automatically with per-site exceptions. |
 | **Browsing history** | Every page you visit is saved locally in a searchable history, opened from the toolbar or with `Ctrl+H`. Settings → Privacy can stop recording or delete history automatically after 7, 30, 90 days or one year. |
@@ -66,7 +69,7 @@ account, no telemetry, and no cloud service.
 | **Track splitting** | Optional approximate split when a playlist moves to the next item. |
 | **Ad blocking** | Bundled filter lists plus a playback guard for pop-ups and off-site redirects. Media and verification challenges are never blocked. |
 | **Anti-adblock bypass** | Sites that hide content behind an anti-ad-blocker notice are handled automatically: the notice is removed while ads and trackers stay blocked. |
-| **Privacy** | Everything is local: settings, bookmarks, cookies, history, download state, and watch positions stay in your profile. |
+| **Privacy** | Everything is local: settings, bookmarks, cookies, history, download state, watch positions, per-video preferences and the open-tab session stay in your profile. |
 | **Two languages** | English is the default. Switch to Arabic with one toolbar button; the in-app guide is bilingual. |
 | **User guide** | Built in English and Arabic, opened from the toolbar help button, the empty sidebar, or F1. |
 | **Desktop only** | Linux x86_64 (Electron). No mobile app, no web app, fixed desktop layout. |
@@ -145,10 +148,13 @@ Pinned runtime components (latest stable at release time):
    notice while ads and trackers stay blocked.
 8. Switch the interface language at any time with the **EN/AR** button in the toolbar.
 
+Use the tab strip to keep several pages open at once. Right-click a link and choose **Open link in new tab**
+to open it in another tab; you can also press **+** or **Ctrl+T**. Open tabs are restored when DAVE starts.
+
 ### User guide
 
 Open the built-in guide with the **?** button in the toolbar, the button in the empty sidebar, or **F1**.
-It covers quick start, clean viewing, continue watching, fresh links, playback options, protection,
+It covers quick start, clean viewing, continue watching, fresh links, tabs and session restore, playback options, protection,
 anti-ad-blocker notices, latest links, browsing history and its privacy settings, downloads,
 recording, bookmarks, hardware acceleration, player shortcuts and troubleshooting.
 
@@ -192,6 +198,20 @@ recording, bookmarks, hardware acceleration, player shortcuts and troubleshootin
   the page also work in the player. For subsequent requests DAVE remembers which identity and
   referer profile worked for each media server and tries it first.
 
+### Tabs and session restore
+
+- Open a new tab with **+** in the tab strip, with **Ctrl+T**, or by right-clicking a link and choosing
+  **Open link in new tab**. Click a tab to switch, or use **Ctrl+Tab** and **Ctrl+Shift+Tab**.
+  **Ctrl+1** to **Ctrl+9** select a tab, and **Ctrl+9** always selects the last tab.
+- **Ctrl+W** closes the active tab; middle-clicking a tab closes that tab. Closing the last tab closes the
+  DAVE window.
+- Each tab is its own page with its own back/forward history and clean player. A tab that is showing the
+  clean player reopens its source page after a restart.
+- Open tabs are saved to the DAVE profile and restored at startup. Restored background tabs load when you
+  first select them, while the tab that was active loads immediately. DAVE's start page is restored as a
+  new tab.
+- Closing the tab that is recording stops that recording; switching tabs does not stop it.
+
 ### Sites that hide content while ad blocking is on
 
 - Some sites check for an ad blocker and hide their content behind a notice. DAVE detects those
@@ -223,6 +243,9 @@ recording, bookmarks, hardware acceleration, player shortcuts and troubleshootin
 `Ctrl+L` address bar · `Ctrl+R` reload · `Ctrl+Shift+R` hard reload · `Ctrl+D` bookmark · `Ctrl+H` browsing history ·
 `Ctrl+Shift+Delete` clear cache · `F1` user guide · `Esc` close dialogs.
 
+Tabs: **Ctrl+T** new tab · **Ctrl+W** close tab · **Ctrl+Tab** / **Ctrl+Shift+Tab** next or previous ·
+**Ctrl+1–9** select a tab (**Ctrl+9** last).
+
 Clean player: **Space**/**K** play or pause · **Left**/**Right** seek 5 seconds · **Up**/**Down** volume ·
 **F** fullscreen · **M** mute · **P** picture in picture · **J**/**L** seek 10 seconds.
 
@@ -248,7 +271,6 @@ shown in the top bar and in **Settings → Version**, and every GitHub release i
 
 ## Roadmap ideas
 
-- Tab management and session restore.
 - Per-site capture rules and ignore lists.
 - Editable split markers in the clean player (cut before saving).
 - Batch conversion of existing recordings.

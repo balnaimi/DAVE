@@ -50,6 +50,12 @@ contextBridge.exposeInMainWorld('blobVideo', {
   removeWatch: (id) => ipcRenderer.invoke('watch:remove', id),
   clearWatch: () => ipcRenderer.invoke('watch:clear'),
 
+  // Tabs and session restore
+  loadTabs: () => ipcRenderer.invoke('tabs:load'),
+  saveTabs: (payload) => ipcRenderer.invoke('tabs:save', payload),
+  saveTabsSync: (payload) => ipcRenderer.sendSync('tabs:save-sync', payload),
+  closeWindow: () => ipcRenderer.invoke('window:close'),
+
   // Ad blocking
   adblockState: () => ipcRenderer.invoke('adblock:state'),
   toggleAdblock: () => ipcRenderer.invoke('adblock:toggle'),
@@ -93,4 +99,5 @@ contextBridge.exposeInMainWorld('blobVideo', {
   onGuestCrashed: (cb) => on('guest:crashed', cb),
   onUpdateState: (cb) => on('update:state', cb),
   onPlayerRefresh: (cb) => on('player:refresh', cb),
+  onTabCommand: (cb) => on('tabs:command', cb),
 });

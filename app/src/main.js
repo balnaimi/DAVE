@@ -151,7 +151,7 @@ let popupsBlocked = 0;
 let redirectsBlocked = 0;
 const notifiedProtectionHosts = new Set();
 const popupAttempts = new Map();
-const mediaGuard = { active: false, pageUrl: '' };
+const mediaGuards = new WeakMap();
 const MAX_BLOCKED_HOSTS = 300;
 const MAX_EXCLUDED_SITES = 200;
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -437,6 +437,70 @@ function removeBrowseHistory(rawUrl) {
 
 function clearBrowseHistory() {
   return writeBrowseHistory([]);
+}
+
+/* ============================== Tab session ============================== */
+
+const tabsSessionFile = () => path.join(app.getPath('userData'), 'tabs.json');
+const MAX_SESSION_TABS = 50;
+const MAX_SESSION_URL = 8192;
+const MAX_SESSION_TITLE = 300;
+
+function sanitizeSessionUrl(value) {
+  const text = String(value || '').trim();
+  if (text === 'dave:start') return text;
+  try {
+    const u = new URL(text);
+    if (!/^https?:$/.test(u.protocol)) return '';
+    if (!u.hostname || text.length > MAX_SESSION_URL) return '';
+    return text;
+  } catch { return ''; }
+}
+
+function sanitizeSessionTitle(value) {
+  return String(value || '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_SESSION_TITLE);
+}
+
+function sanitizeSession(input) {
+  const list = input && Array.isArray(input.tabs) ? input.tabs : [];
+  const tabs = [];
+  for (const raw of list.slice(0, MAX_SESSION_TABS)) {
+    let url = '';
+    let title = '';
+    if (typeof raw === 'string') {
+      url = sanitizeSessionUrl(raw);
+    } else if (raw && typeof raw === 'object') {
+      url = sanitizeSessionUrl(raw.url);
+      title = sanitizeSessionTitle(raw.title);
+    }
+    if (!url) continue;
+    tabs.push({ url, title: url === 'dave:start' ? '' : title });
+  }
+  let active = Number(input && input.active);
+  if (!Number.isFinite(active) || active < 0) active = 0;
+  active = Math.floor(active);
+  if (tabs.length && active >= tabs.length) active = tabs.length - 1;
+  if (!tabs.length) active = 0;
+  return { tabs, active };
+}
+
+function readSessionTabs() {
+  try {
+    return sanitizeSession(JSON.parse(fs.readFileSync(tabsSessionFile(), 'utf8')));
+  } catch { return { tabs: [], active: 0 }; }
+}
+
+function writeSessionTabs(payload) {
+  try {
+    const clean = sanitizeSession(payload);
+    fs.mkdirSync(path.dirname(tabsSessionFile()), { recursive: true });
+    fs.writeFileSync(tabsSessionFile(), JSON.stringify(clean, null, 2));
+    return true;
+  } catch { return false; }
 }
 
 /* ============================== Subtitles ============================== */
@@ -1109,10 +1173,13 @@ function siteKeyOf(url) {
   } catch { return ''; }
 }
 
-function armMediaGuard(pageUrl) {
-  if (!/^https?:\/\//i.test(String(pageUrl || ''))) return;
-  mediaGuard.active = true;
-  mediaGuard.pageUrl = String(pageUrl);
+function armMediaGuard(pageUrl, guest) {
+  if (!/^https?:\/\//i.test(String(pageUrl || '')) || !guest) return;
+  mediaGuards.set(guest, { active: true, pageUrl: String(pageUrl) });
+}
+
+function guardFor(guest) {
+  return (guest && mediaGuards.get(guest)) || { active: false, pageUrl: '' };
 }
 
 function looksLikeVideo(kind, contentType, url) {
@@ -1218,7 +1285,11 @@ function addStream(details) {
 
   const url = details.url;
   const page = pageInfoOf(details);
-  if (looksLikeVideo(info.kind, info.ct, url)) armMediaGuard(page.url);
+  if (looksLikeVideo(info.kind, info.ct, url)) {
+    let guest = null;
+    try { guest = webContents.fromId(details.webContentsId); } catch { /* ignore */ }
+    armMediaGuard(page.url, guest);
+  }
   const id = crypto.createHash('sha1').update(url).digest('hex').slice(0, 12);
 
   const known = streams.get(id);
@@ -1910,9 +1981,9 @@ async function guestHasVideoElement(guest) {
   } catch { return false; }
 }
 
-function addPageExtractionStream(pageUrl, pageTitle, summary) {
+function addPageExtractionStream(pageUrl, pageTitle, summary, guest) {
   const hasVideo = (summary.formats || []).some((f) => f.height > 0);
-  if (hasVideo) armMediaGuard(pageUrl);
+  if (hasVideo) armMediaGuard(pageUrl, guest);
   const id = crypto.createHash('sha1').update(`page:${pageUrl}`).digest('hex').slice(0, 12);
   if (streams.has(id)) return;
 
@@ -1990,7 +2061,7 @@ async function runPageExtraction(pageUrl, pageTitle, guest, seq) {
     // arm the navigation guard for a page the user already left.
     if (guest && (guest.isDestroyed() || guest.getURL() !== pageUrl
       || (seq !== undefined && pageExtraction.sequence.get(guest.id) !== seq))) return;
-    addPageExtractionStream(pageUrl, pageTitle, summary);
+    addPageExtractionStream(pageUrl, pageTitle, summary, guest);
     if (process.env.BV_DEBUG === '1') {
       console.log('PAGE_EXTRACT_OK', pageUrl.slice(0, 90), 'formats=', (summary.formats || []).length);
     }
@@ -2981,6 +3052,29 @@ function attachEditing(contents) {
     }
     if (!(input.control || input.meta) || input.type !== 'keyDown') return;
     const key = String(input.key || '').toLowerCase();
+    if (!input.alt) {
+      const tabCommand = (payload) => mainWindow?.webContents.send('tabs:command', payload);
+      if (key === 't' && !input.shift && !input.isAutoRepeat) {
+        event.preventDefault();
+        tabCommand({ action: 'new' });
+        return;
+      }
+      if (key === 'w' && !input.shift && !input.isAutoRepeat) {
+        event.preventDefault();
+        tabCommand({ action: 'close' });
+        return;
+      }
+      if (key === 'tab') {
+        event.preventDefault();
+        tabCommand({ action: input.shift ? 'prev' : 'next' });
+        return;
+      }
+      if (/^[1-9]$/.test(key)) {
+        event.preventDefault();
+        tabCommand({ action: 'select', index: Number(key) - 1, last: key === '9' });
+        return;
+      }
+    }
     if (key === 'h') {
       event.preventDefault();
       if (!input.isAutoRepeat) mainWindow?.webContents.send('history:toggle');
@@ -3021,6 +3115,7 @@ function attachEditing(contents) {
       if (template.length) template.push({ type: 'separator' });
       template.push(
         { label: t('menu.openLink'), click: () => mainWindow?.webContents.send('nav:open', params.linkURL) },
+        { label: t('menu.openLinkNewTab'), click: () => mainWindow?.webContents.send('tabs:command', { action: 'open', url: params.linkURL }) },
         { label: t('menu.copyLink'), click: () => clipboard.writeText(params.linkURL) },
         { label: t('menu.openExternal'), click: () => shell.openExternal(params.linkURL) },
       );
@@ -3104,8 +3199,7 @@ function createWindow() {
       notifiedProtectionHosts.clear();
       popupAttempts.clear();
       navigationBypassUntil = 0;
-      mediaGuard.active = false;
-      mediaGuard.pageUrl = '';
+      mediaGuards.delete(guest);
       pushAdblockStats();
     };
     guest.on('console-message', (_ev, ...a) => {
@@ -3139,7 +3233,7 @@ function createWindow() {
       const reason = navigationBlockReason(target, current, {
         bypass: Date.now() < navigationBypassUntil,
         learnedHosts: settings.blockedHosts,
-        guardActive: mediaGuard.active,
+        guardActive: guardFor(guest).active,
       });
       if (!reason) return;
       details.preventDefault();
@@ -3152,7 +3246,7 @@ function createWindow() {
       const reason = navigationBlockReason(target, current, {
         bypass: Date.now() < navigationBypassUntil,
         learnedHosts: settings.blockedHosts,
-        guardActive: mediaGuard.active,
+        guardActive: guardFor(guest).active,
       });
       if (!reason) return;
       details.preventDefault();
@@ -3179,7 +3273,7 @@ function createWindow() {
       const referrerUrl = details.referrer && details.referrer.url ? details.referrer.url : '';
       const ownSitePopup = sameSite(current, url) || (referrerUrl && sameSite(referrerUrl, url));
       let learn = false;
-      if (mediaGuard.active && !ownSitePopup) {
+      if (guardFor(guest).active && !ownSitePopup) {
         const host = hostnameOf(url);
         if (host) {
           const count = (popupAttempts.get(host) || 0) + 1;
@@ -3192,8 +3286,10 @@ function createWindow() {
     });
     guest.on('enter-html-full-screen', () => mainWindow?.setFullScreen(true));
     guest.on('leave-html-full-screen', () => mainWindow?.setFullScreen(false));
-    guest.on('render-process-gone', () => {
-      mainWindow?.webContents.send('guest:crashed');
+    guest.on('render-process-gone', (_event, details) => {
+      const reason = details && details.reason ? String(details.reason) : '';
+      if (reason === 'clean-exit') return;
+      mainWindow?.webContents.send('guest:crashed', { id: guest.id, reason });
     });
   });
 
@@ -3296,6 +3392,17 @@ function registerIpc() {
   ipcMain.handle('watch:clear', () => {
     clearAllWatchPositions();
     return [];
+  });
+  ipcMain.handle('tabs:load', () => readSessionTabs());
+  ipcMain.handle('tabs:save', (_e, payload) => writeSessionTabs(payload));
+  ipcMain.on('tabs:save-sync', (event, payload) => {
+    event.returnValue = writeSessionTabs(payload);
+  });
+  ipcMain.handle('window:close', () => {
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+    }, 0);
+    return true;
   });
 
   /* ------------------------------ Maintenance / cache ------------------------------ */
@@ -3888,10 +3995,128 @@ async function runUiTest() {
 
   const sidebarOk = await ui("Boolean(document.getElementById('sidebar') && document.getElementById('stream-list') && document.getElementById('dl-list'))");
 
+  const tabTest = {};
+  try {
+    const tabState = async () => JSON.parse(await ui(`JSON.stringify({
+      count: document.querySelectorAll('#tab-list .tab').length,
+      active: [...document.querySelectorAll('#tab-list .tab')].findIndex((el) => el.classList.contains('active')),
+      labels: [...document.querySelectorAll('#tab-list .tab-title')].map((el) => el.textContent),
+      url: document.getElementById('view') ? document.getElementById('view').getURL() : '',
+    })`));
+    const waitSession = async (count, timeout = 4000) => {
+      const start = Date.now();
+      let saved = readSessionTabs();
+      while (Date.now() - start < timeout) {
+        if (saved.tabs.length === count) return saved;
+        await sleep(150);
+        saved = readSessionTabs();
+      }
+      return saved;
+    };
+    const press = async (keyCode, modifiers = []) => {
+      mainWindow.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+      mainWindow.webContents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+      await sleep(650);
+    };
+    mainWindow.focus();
+    mainWindow.webContents.focus();
+    await sleep(150);
+    tabTest.before = await tabState();
+    await press('T', ['control']);
+    tabTest.afterNew = await tabState();
+    tabTest.sessionNew = await waitSession(tabTest.afterNew.count);
+    tabTest.newOk = tabTest.afterNew.count === tabTest.before.count + 1
+      && tabTest.afterNew.active === tabTest.afterNew.count - 1
+      && tabTest.sessionNew.tabs.length === tabTest.afterNew.count
+      && tabTest.sessionNew.active === tabTest.afterNew.active;
+    if (tabTest.afterNew.count >= 2) {
+      await press('Tab', ['control']);
+      tabTest.afterNext = await tabState();
+      await press('Tab', ['control', 'shift']);
+      tabTest.afterPrev = await tabState();
+      await press('1', ['control']);
+      tabTest.afterFirst = await tabState();
+      await press('2', ['control']);
+      tabTest.afterSecond = await tabState();
+      tabTest.switchOk = tabTest.afterNext.active === 0
+        && tabTest.afterPrev.active === 1
+        && tabTest.afterFirst.active === 0
+        && tabTest.afterSecond.active === 1;
+      if (tabTest.afterSecond.count >= 2) {
+        await press('W', ['control']);
+        tabTest.afterClose = await tabState();
+        tabTest.sessionClose = await waitSession(tabTest.afterClose.count);
+        tabTest.closeOk = tabTest.afterClose.count === tabTest.afterSecond.count - 1
+          && tabTest.afterClose.active === 0
+          && tabTest.sessionClose.tabs.length === tabTest.afterClose.count
+          && tabTest.sessionClose.active === 0;
+      }
+    }
+    for (let i = 0; i < 4; i += 1) {
+      const current = await tabState();
+      if (current.count <= 1) break;
+      await ui(`(() => {
+        const list = [...document.querySelectorAll('#tab-list .tab')];
+        const last = list[list.length - 1];
+        const close = last && last.querySelector('.tab-close');
+        if (close) close.click();
+        return true;
+      })()`);
+      await sleep(500);
+    }
+    let activeGuest = null;
+    try {
+      const guestId = await ui("document.getElementById('view') ? document.getElementById('view').getWebContentsId() : 0");
+      activeGuest = guestId ? webContents.fromId(guestId) : null;
+    } catch { /* ignore */ }
+    tabTest.guestFound = Boolean(activeGuest);
+    if (activeGuest) {
+      mainWindow.focus();
+      try { activeGuest.focus(); } catch { /* ignore */ }
+      await sleep(150);
+      activeGuest.sendInputEvent({ type: 'keyDown', keyCode: 'T', modifiers: ['control'] });
+      activeGuest.sendInputEvent({ type: 'keyUp', keyCode: 'T', modifiers: ['control'] });
+      await sleep(650);
+      tabTest.guestAfterNew = await tabState();
+      tabTest.guestOpen = tabTest.guestAfterNew.count === 2;
+      if (tabTest.guestOpen) {
+        mainWindow.focus();
+        mainWindow.webContents.focus();
+        await sleep(150);
+        mainWindow.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'W', modifiers: ['control'] });
+        mainWindow.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'W', modifiers: ['control'] });
+        await sleep(650);
+        tabTest.guestAfterClose = await tabState();
+        tabTest.guestClose = tabTest.guestAfterClose.count === 1;
+      }
+    }
+    tabTest.guestOk = Boolean(tabTest.guestFound && tabTest.guestOpen && tabTest.guestClose);
+    for (let i = 0; i < 4; i += 1) {
+      const current = await tabState();
+      if (current.count <= 1) break;
+      await ui(`(() => {
+        const list = [...document.querySelectorAll('#tab-list .tab')];
+        const last = list[list.length - 1];
+        const close = last && last.querySelector('.tab-close');
+        if (close) close.click();
+        return true;
+      })()`);
+      await sleep(500);
+    }
+    tabTest.final = await tabState();
+    tabTest.cleanupOk = tabTest.final.count === 1;
+    tabTest.ok = Boolean(tabTest.newOk && tabTest.switchOk && tabTest.closeOk
+      && tabTest.guestOk && tabTest.cleanupOk);
+  } catch (e) {
+    tabTest.ok = false;
+    tabTest.error = String((e && e.message) || e).slice(0, 200);
+  }
+
   console.log('UI_RESULT:' + JSON.stringify({
-    ok: mid === !before && after === before && watchOk === true && cacheOk === true && sidebarOk === true && splitOk === true && formatOk === true && settingsOk === true,
+    ok: mid === !before && after === before && watchOk === true && cacheOk === true && sidebarOk === true && splitOk === true && formatOk === true && settingsOk === true && tabTest.ok === true,
     before, mid, after, watchOk, cacheOk, sidebarOk, splitOk, formatOk, formatBefore, formatSaved, formatBack, splitBefore, splitMid, splitAfter, splitMidSaved, splitAfterSaved,
     settingsOk, recOk, retentionOk, hardwareOk, settingsUi, recAfter, recBack, daysAfter, daysBack, hwAfter, hwBack,
+    tabTest,
   }));
   app.exit(0);
 }
@@ -3944,6 +4169,7 @@ async function runAudit() {
   const originalOut = settings.outputDir;
   settings.outputDir = auditDir;
   const savedBrowseHistory = readBrowseHistory().map((entry) => ({ ...entry }));
+  const savedSessionTabs = readSessionTabs();
 
   attachSniffer();
   createWindow();
@@ -6484,6 +6710,167 @@ async function runAudit() {
       try { if (bypassServer) bypassServer.close(); } catch { /* ignore */ }
     }
 
+    /* ---------- 11) Tabs and session restore state ---------- */
+    let tabServer = null;
+    const tabCheckNames = ['tabs.multi', 'tabs.switch', 'tabs.session', 'tabs.session-sanitize', 'tabs.close', 'tabs.open-command'];
+    try {
+      const http = require('node:http');
+      const tabTitleA = `Tab audit A ${auditStamp}`;
+      const tabTitleB = `Tab audit B ${auditStamp}`;
+      tabServer = http.createServer((req, res) => {
+        const reqUrl = new URL(req.url, 'http://127.0.0.1');
+        const title = reqUrl.pathname === '/tab-a' ? tabTitleA : (reqUrl.pathname === '/tab-b' ? tabTitleB : '');
+        if (!title) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body><h1>${title}</h1></body></html>`);
+      });
+      const tabPort = await new Promise((resolve) => {
+        tabServer.listen(0, '127.0.0.1', () => resolve(tabServer.address().port));
+      });
+      const tabUrlA = `http://127.0.0.1:${tabPort}/tab-a`;
+      const tabUrlB = `http://127.0.0.1:${tabPort}/tab-b`;
+
+      await ui(`(() => {
+        for (const id of ['settings-modal', 'browse-history-modal', 'bookmarks-modal', 'history-modal', 'guide-modal', 'confirm-modal', 'continue-modal']) {
+          const modal = document.getElementById(id);
+          if (modal) modal.classList.add('hidden');
+        }
+        document.querySelectorAll('.toast').forEach((node) => node.remove());
+        return true;
+      })()`);
+
+      const tabSnapshot = async () => JSON.parse(await ui(`JSON.stringify({
+        count: document.querySelectorAll('#tab-list .tab').length,
+        labels: [...document.querySelectorAll('#tab-list .tab-title')].map((el) => el.textContent),
+        active: [...document.querySelectorAll('#tab-list .tab')].findIndex((el) => el.classList.contains('active')),
+        url: document.getElementById('view') ? document.getElementById('view').getURL() : '',
+        address: document.getElementById('address') ? document.getElementById('address').value : '',
+        title: document.title,
+      })`));
+      const closeExtraTabs = async () => {
+        for (let i = 0; i < 6; i += 1) {
+          const current = await tabSnapshot();
+          if (current.count <= 1) return;
+          await ui(`(() => {
+            const list = [...document.querySelectorAll('#tab-list .tab')];
+            const last = list[list.length - 1];
+            const close = last && last.querySelector('.tab-close');
+            if (close) close.click();
+            return true;
+          })()`);
+          await sleep(500);
+        }
+      };
+
+      await closeExtraTabs();
+      await view(tabUrlA);
+      await sleep(700);
+      const beforeNew = await tabSnapshot();
+      await ui("document.getElementById('tab-new').click(); true");
+      await sleep(650);
+      await view(tabUrlB);
+      await sleep(700);
+      const afterNew = await tabSnapshot();
+      add('tabs.multi', beforeNew.count === 1 && afterNew.count === 2
+        && afterNew.active === 1 && afterNew.labels.includes(tabTitleA)
+        && afterNew.labels[1] === tabTitleB && afterNew.url === tabUrlB
+        && afterNew.address === tabUrlB, { beforeNew, afterNew });
+
+      await ui("document.querySelectorAll('#tab-list .tab')[0].click(); true");
+      await sleep(500);
+      const activeA = await tabSnapshot();
+      await ui("document.querySelectorAll('#tab-list .tab')[1].click(); true");
+      await sleep(500);
+      const activeB = await tabSnapshot();
+      add('tabs.switch', activeA.active === 0 && activeA.url === tabUrlA
+        && activeA.address === tabUrlA && activeB.active === 1
+        && activeB.url === tabUrlB && activeB.address === tabUrlB
+        && String(activeB.title).includes(tabTitleB), { activeA, activeB });
+
+      let savedTabs = readSessionTabs();
+      for (let i = 0; i < 25; i += 1) {
+        savedTabs = readSessionTabs();
+        if (savedTabs.tabs.length === 2 && savedTabs.tabs[0].url === tabUrlA
+          && savedTabs.tabs[1].url === tabUrlB && savedTabs.tabs[0].title === tabTitleA
+          && savedTabs.tabs[1].title === tabTitleB && savedTabs.active === 1) break;
+        await sleep(150);
+      }
+      add('tabs.session', savedTabs.tabs.length === 2
+        && savedTabs.tabs[0].url === tabUrlA && savedTabs.tabs[1].url === tabUrlB
+        && savedTabs.tabs[0].title === tabTitleA && savedTabs.tabs[1].title === tabTitleB
+        && savedTabs.active === 1, savedTabs);
+
+      const sanitized = sanitizeSession({
+        tabs: [
+          { url: 'javascript:alert(1)', title: 'bad' },
+          { url: 'https://example.test/ok', title: '  Tab   title  ' },
+          { url: 'dave:start', title: 'ignored' },
+          'not a url',
+          { url: 'file:///etc/passwd', title: 'local' },
+        ],
+        active: 99,
+      });
+      add('tabs.session-sanitize', sanitized.tabs.length === 2
+        && sanitized.tabs[0].url === 'https://example.test/ok'
+        && sanitized.tabs[0].title === 'Tab title'
+        && sanitized.tabs[1].url === 'dave:start' && sanitized.tabs[1].title === ''
+        && sanitized.active === 1, sanitized);
+
+      await ui("document.querySelector('.tab.active .tab-close').click(); true");
+      await sleep(700);
+      const afterClose = await tabSnapshot();
+      let savedAfterClose = readSessionTabs();
+      for (let i = 0; i < 25; i += 1) {
+        savedAfterClose = readSessionTabs();
+        if (savedAfterClose.tabs.length === 1 && savedAfterClose.tabs[0].url === tabUrlA
+          && savedAfterClose.active === 0) break;
+        await sleep(150);
+      }
+      add('tabs.close', afterClose.count === 1 && afterClose.url === tabUrlA
+        && afterClose.labels.length === 1 && afterClose.labels[0] === tabTitleA
+        && savedAfterClose.tabs.length === 1
+        && savedAfterClose.tabs[0].url === tabUrlA && savedAfterClose.active === 0,
+      { afterClose, saved: savedAfterClose });
+
+      mainWindow.webContents.send('tabs:command', { action: 'open', url: tabUrlB });
+      let openedCommand = {};
+      for (let i = 0; i < 25; i += 1) {
+        await sleep(150);
+        openedCommand = await tabSnapshot();
+        if (openedCommand.count === 2 && openedCommand.active === 1
+          && openedCommand.url === tabUrlB && openedCommand.labels[1] === tabTitleB) break;
+      }
+      add('tabs.open-command', openedCommand.count === 2 && openedCommand.active === 1
+        && openedCommand.url === tabUrlB && openedCommand.address === tabUrlB
+        && openedCommand.labels[1] === tabTitleB, openedCommand);
+    } catch (e) {
+      const detail = { error: String((e && e.message) || e).slice(0, 200) };
+      for (const name of tabCheckNames) {
+        if (!results.some((result) => result.name === name)) add(name, false, detail);
+      }
+    } finally {
+      try {
+        for (let i = 0; i < 6; i += 1) {
+          const count = Number(await ui("document.querySelectorAll('#tab-list .tab').length"));
+          if (count <= 1) break;
+          await ui(`(() => {
+            const list = [...document.querySelectorAll('#tab-list .tab')];
+            const last = list[list.length - 1];
+            const close = last && last.querySelector('.tab-close');
+            if (close) close.click();
+            return true;
+          })()`);
+          await sleep(500);
+        }
+      } catch { /* ignore cleanup errors */ }
+      try { if (tabServer && tabServer.closeAllConnections) tabServer.closeAllConnections(); } catch { /* ignore */ }
+      try { if (tabServer) tabServer.close(); } catch { /* ignore */ }
+    }
+
   } catch (e) {
     add('audit.crash', false, { error: String((e && e.stack) || e) });
   } finally {
@@ -6494,6 +6881,9 @@ async function runAudit() {
     } catch { /* ignore */ }
     try {
       writeBrowseHistory(savedBrowseHistory.map((entry) => ({ ...entry })));
+    } catch { /* ignore */ }
+    try {
+      writeSessionTabs(savedSessionTabs);
     } catch { /* ignore */ }
   }
 
@@ -6532,6 +6922,25 @@ async function runSmoke() {
       'Boolean(document.querySelector("webview") && document.querySelector("#stream-list"))'
     );
   } catch { /* ignore */ }
+  let tabState = {};
+  try {
+    tabState = await mainWindow.webContents.executeJavaScript(`(() => {
+      const tabEls = [...document.querySelectorAll('#tab-list .tab')];
+      const selected = tabEls.find((el) => el.getAttribute('aria-selected') === 'true');
+      const active = document.getElementById('view');
+      return {
+        tabCount: tabEls.length,
+        labels: tabEls.map((el) => {
+          const label = el.querySelector('.tab-title');
+          return label ? label.textContent : '';
+        }),
+        activeLabel: selected && selected.querySelector('.tab-title')
+          ? selected.querySelector('.tab-title').textContent : '',
+        activeUrl: active && typeof active.getURL === 'function' ? active.getURL() : '',
+        activeTitle: document.title,
+      };
+    })()`);
+  } catch (e) { tabState = { error: String((e && e.message) || e).slice(0, 160) }; }
   const gpu = (() => {
     try { return app.getGPUFeatureStatus(); } catch { return {}; }
   })();
@@ -6540,6 +6949,7 @@ async function runSmoke() {
     gpuVideoDecode: gpu.video_decode,
     gpuCompositing: gpu.gpu_compositing,
     hardwareAcceleration: settings.hardwareAcceleration,
+    tabs: tabState,
   }));
   app.exit(ok ? 0 : 1);
 }

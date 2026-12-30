@@ -14,7 +14,10 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
 
 ## Main process (`src/main.js`)
 
-- Single window; `<webview>` using partition `persist:blob-video`.
+- Single window with a tab strip. Each loaded tab is a dynamically created `<webview>`
+  using the shared partition `persist:blob-video`. Only the active tab carries
+  `id="view"` and the `.active` class; other loaded tabs are visibility-hidden.
+  A restored background tab has no webview until it is selected.
 - Link detection via `session.webRequest`; deduped stream records; HLS master variants hidden. Streams
   keep the initiating frame URL; cards show that host when it differs from the page host, and the player,
   format lookup and download use it as the Referer.
@@ -27,7 +30,7 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
   exceptions. Stream re-detection and page reloads also trigger the auto-clean decision.
 - Playback protection: page pop-ups are denied and remembered (optional Open action), and page-initiated
   main-frame navigations and redirects to other sites are blocked while a video stream is armed
-  (`mediaGuard`). DAVE's own toolbar navigation uses an explicit allow token; media, same-site transitions
+  (`mediaGuards`, one entry per guest webContents). DAVE's own toolbar navigation uses an explicit allow token; media, same-site transitions
   and human-verification URLs pass. Hosts learned from blocked pop-ups/redirects are stored in
   `settings.blockedHosts`; the toolbar protection counter combines ads, pop-ups and redirects.
 - Page-level fallback: when a guest page has a `<video>` element and no directly usable video request
@@ -50,7 +53,20 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
   - Converted with ffmpeg to `webm` (remux + duration), `mp3` (320k), `m4a` (AAC 256k), `wav`.
   - Optional split at source-switch boundaries via `record:split` (`-ss` after `-i`, then stream copy).
   - Sidecar `*.segments.json` stores boundaries.
+  - The recording remembers its source tab: switching tabs keeps it running and Stop targets that tab.
+    Closing the recording tab stops the recording with a notice.
 - Localisation: `require('./ui/locales.js')`; `t(key)` for context menus and dialogs, selected by `settings.lang`.
+- Tabs and session restore: the renderer creates one webview per loaded tab and
+  sends its URLs, titles and active index to the main process, which validates
+  and writes `tabs.json` in the profile (at most 50 tabs, http(s) and a
+  `dave:start` marker only). A 250 ms debounce covers normal changes and a
+  synchronous `tabs:save-sync` flush covers window close. Restoring creates
+  lightweight tab objects for every saved entry but only activates the saved
+  active tab; background tabs load on first selection.
+- Tab shortcuts are intercepted in `before-input-event` for both the main window
+  and guest webContents: Ctrl+T, Ctrl+W, Ctrl+Tab/Ctrl+Shift+Tab and Ctrl+1…9.
+  A link context-menu action sends an `open` tab command. The renderer handles
+  these commands through the same path as the tab strip buttons.
 - Hardware acceleration: `settings.hardwareAcceleration` (default on) is read from the profile before the
   `ready` event calls `app.disableHardwareAcceleration()`, so turning it off applies on the next launch.
   `settings:get` reports `gpu.videoDecode`/`gpu.gpuCompositing` from `app.getGPUFeatureStatus()` for the
@@ -58,10 +74,11 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
 
 ## UI (`src/ui/`)
 
-- `index.html`, `styles.css`, `renderer.js` — desktop layout with an inline SVG icon sprite and the new brand icon.
+- `index.html`, `styles.css`, `renderer.js` — desktop layout with an inline SVG icon sprite, the new brand
+  icon and the tab strip.
 - `locales.js` — English (source) + Arabic dictionaries. **The only file containing Arabic.**
 - `i18n.js` — `t(key, vars)`, `DAVE_SET_LANG(lang)`, static DOM translator (`data-i18n*`), language event.
-- `start.html` and `player.html` include the same locale files; the renderer injects the current language into the webview.
+- `start.html` and `player.html` include the same locale files; the renderer injects the current language into every loaded webview.
 - The toolbar language button toggles `settings.lang` immediately.
 - The built-in user guide is a bilingual, scrollable modal. It opens from the toolbar help button, the
   empty Video links sidebar, or F1. F1 is intercepted in every webContents `before-input-event`, so it also
@@ -99,7 +116,8 @@ clean-player fullscreen, subtitle discovery and local subtitle loading, resume p
 update checking and verified update downloads, browser user-agent stability, browsing history
 recording/search/removal, themed confirmation dialogs, automatic anti-adblock bypass with no allow-ads prompt, latest-link
 collapsing, player keyboard focus and seeking (including J/L), profile caching, smart link refresh,
-continue watching, per-video preferences, history privacy, GPU status, proxy security, cookies, downloads UI, recording + split,
+continue watching, per-video preferences, history privacy, GPU status, tabs, session saving and tab
+shortcuts, proxy security, cookies, downloads UI, recording + split,
 download history, settings persistence, and language switching (including the toolbar button).
 
 Update checks use GitHub's latest-release API. Set `DAVE_UPDATE_FEED` to a local URL to test against a
@@ -188,7 +206,8 @@ visit. The History window uses `browsing:history`, `browsing:history-remove`, an
 the main window and the embedded page. `settings.recordHistory` (default true)
 stops new records without deleting existing ones; `settings.historyRetentionDays`
 is one of 0/7/30/90/365 and prunes older entries the moment it is changed.
-`readBrowseHistory()` applies retention whenever it loads the file.
+`readBrowseHistory()` applies retention whenever it loads the file. The audit snapshots both the
+history and `tabs.json` before its checks and restores them before exit.
 
 The audit snapshots the existing history, runs its browsing-history checks, and
 restores the snapshot before exit so test pages do not remain in the list.
@@ -225,6 +244,29 @@ own title. Error messages keep the technical code and URL in a closed `<details>
 Refreshed HLS playlists whose normalized URL matches an existing visible card create a fresh card and
 hide the old one, so an expired URL is not reused while a fresh token is available. The audit covers
 newest/older card visibility, the earlier-links toggle, and keyboard focus plus arrow seeking.
+
+## Tabs
+
+The renderer keeps an array of tab objects (`id`, `url`, `title`, `view`, `el`, `loading`,
+`playerPageKey`). A tab's webview is created on first activation; its events (`dom-ready`, navigation,
+title, failures) update tab state and, only for the active tab, the toolbar, document title, bookmark
+star, sidebar groups and loading indicator. The active tab carries `id="view"`, so existing helpers
+and tests keep one stable target while inactive webviews stay alive but visibility-hidden.
+
+Session records are normalised before saving: a clean-player tab saves its `page` URL, a start tab
+saves `dave:start`, and other http(s) tabs save their URL and title. The main process validates the
+payload (http(s) or `dave:start`, at most 50 tabs), writes `tabs.json` after a short debounce and
+flushes it synchronously on window close. Restoring only loads the saved active tab immediately;
+background tabs are created as lightweight entries and get a webview when first selected.
+
+Tab switching cancels a pending fresh-link refresh, exits fullscreen video, moves keyboard focus to the
+new page and updates the UI. Closing the active tab activates the tab to its right or left. Closing the
+last tab saves an empty session and asks the main window to close. Tab shortcuts are intercepted in
+`before-input-event` for the main window and for guests, so they work while a site page has focus.
+
+The audit's tab checks use a local two-page server and verify opening, switching, session saving,
+closing, the `open` tab command and session sanitization. The UI test exercises Ctrl+T, Ctrl+W,
+Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+1/2 from both the window and a guest page, plus the saved session.
 
 ## Browser identity
 

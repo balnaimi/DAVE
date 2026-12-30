@@ -40,21 +40,21 @@
         <p class="eyebrow" data-i18n="hero.badge">Desktop browser for Linux</p>
         <h1>DAVE</h1>
         <p class="tagline" data-i18n="hero.tagline">Download And View Easily · Download Audio Video Everywhere</p>
-        <p class="lead" data-i18n="hero.desc">A fast, private browser for capturing, playing, and saving media you are allowed to access. Clean player, downloads, recording, ad blocking — all on your computer.</p>
+        <p class="lead" data-i18n="hero.desc">A fast, private browser for capturing, playing, and saving media you are allowed to access. Independent tabs return after a restart, alongside a clean player, downloads, recording and ad blocking — all on your computer.</p>
         <p class="use-notice" data-i18n="hero.use">For personal use and learning.</p>
         <div class="cta">
           <a class="primary" href="https://github.com/balnaimi/DAVE/releases/latest" data-i18n="hero.download">Download latest release</a>
           <a class="ghost" href="https://github.com/balnaimi/DAVE" data-i18n="hero.source">View source</a>
         </div>
-        <p class="meta" data-i18n="hero.meta">Version 5.12.0 · GPL-3.0-or-later · Linux x86_64 · Desktop only</p>
+        <p class="meta" data-i18n="hero.meta">Version 5.13.0 · GPL-3.0-or-later · Linux x86_64 · Desktop only</p>
         <p class="fine" data-i18n="hero.note">Free and open source. No account, no telemetry, everything local.</p>
       </div>
 
       <figure class="hero-shot">
         <img src="assets/screenshot.png" width="1452" height="968" fetchpriority="high"
-             alt="DAVE main window with the media links sidebar and the embedded browser"
+             alt="DAVE main window with its tab strip, media links sidebar and the embedded browser"
              data-i18n-alt="hero.alt" />
-        <figcaption data-i18n="hero.caption">The DAVE window — media links on the left, the embedded browser on the right.</figcaption>
+        <figcaption data-i18n="hero.caption">The DAVE window — tabs at the top, media links on the left, the embedded browser on the right.</figcaption>
       </figure>
     </section>
 
@@ -74,6 +74,11 @@
           <span class="ico"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></span>
           <h3 data-i18n="f.player.title">Clean player</h3>
           <p data-i18n="f.player.desc">Play HLS, DASH and direct media in a minimal player with no site scripts or overlays. Choose quality, playback speed and audio track from the Playback menu, or keep the video in a small window with picture-in-picture. DAVE remembers where you stopped, and a Continue watching list collects unfinished videos. Retry on an expired link fetches a fresh link from the source page and returns to your saved position. Choose subtitles detected in the stream or page, or load a local .srt or .vtt file; your audio and subtitle choices are remembered per video. Keyboard controls work as soon as the player opens. Watch clean is the primary action; Settings can open detected videos automatically with per-site exceptions.</p>
+        </article>
+        <article class="card">
+          <span class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="12" height="11" rx="2"/><path d="M7 7V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/></svg></span>
+          <h3 data-i18n="f.tabs.title">Tabs and session restore</h3>
+          <p data-i18n="f.tabs.desc">Open independent tabs with +, Ctrl+T, or the link right-click menu. Ctrl+Tab and Ctrl+1–9 switch tabs, Ctrl+W closes one, and the tabs you leave open are restored at the next start. The active tab loads immediately; restored background tabs load when first selected.</p>
         </article>
         <article class="card">
           <span class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></span>
@@ -113,7 +118,7 @@
         <article class="card">
           <span class="ico"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span>
           <h3 data-i18n="f.privacy.title">Private by design</h3>
-          <p data-i18n="f.privacy.desc">No account, no telemetry, no cloud processing. Settings, cookies, bookmarks, browsing history, download state, watch positions and per-video audio/subtitle choices stay in your local profile. History recording can be limited or disabled. Update checks contact GitHub only and can be turned off.</p>
+          <p data-i18n="f.privacy.desc">No account, no telemetry, no cloud processing. Settings, cookies, bookmarks, browsing history, download state, watch positions, per-video audio/subtitle choices and the open-tab session stay in your local profile. History recording can be limited or disabled. Update checks contact GitHub only and can be turned off.</p>
         </article>
         <article class="card">
           <span class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16"/><path d="M12 4c3 3 3 13 0 16"/><path d="M12 4c-3 3-3 13 0 16"/></svg></span>
@@ -248,10 +253,9 @@ cd DAVE/app
     <section class="roadmap">
       <h2 data-i18n="roadmap.title">Roadmap ideas</h2>
       <ul class="checks compact">
-        <li data-i18n="roadmap.1">Tabs and session restore</li>
-        <li data-i18n="roadmap.2">Editable split markers in the clean player</li>
-        <li data-i18n="roadmap.3">Batch conversion for existing recordings</li>
-        <li data-i18n="roadmap.4">More interface translations</li>
+        <li data-i18n="roadmap.1">Editable split markers in the clean player</li>
+        <li data-i18n="roadmap.2">Batch conversion for existing recordings</li>
+        <li data-i18n="roadmap.3">More interface translations</li>
       </ul>
     </section>
   </main>

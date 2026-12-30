@@ -28,21 +28,25 @@ function applyUiLanguage(lang) {
     if (code) code.textContent = currentLang === 'ar' ? 'AR' : 'EN';
     i18nTitle(btnLanguage, currentLang === 'ar' ? 'language.switchToEn' : 'language.switchToAr');
   } catch { /* ignore */ }
-  try { applyTitle(view.getTitle ? view.getTitle() : ''); } catch { applyTitle(''); }
+  try { applyTitle(activeTab ? activeTab.title : (view && view.getTitle ? view.getTitle() : '')); } catch { applyTitle(''); }
   try {
-    const url = view.getURL();
+    const url = currentTabUrl(activeTab);
     if (isPlayerUrl(url)) address.value = t('address.playerLabel');
+    else if (isStartUrl(url)) address.value = '';
   } catch { /* ignore */ }
-  try {
-    const r = view.executeJavaScript('window.DAVE_SET_LANG && window.DAVE_SET_LANG(' + JSON.stringify(currentLang) + ')');
-    if (r && r.catch) r.catch(() => {});
-  } catch { /* ignore */ }
+  for (const tab of tabs) {
+    if (!tab.view) continue;
+    try {
+      const r = tab.view.executeJavaScript('window.DAVE_SET_LANG && window.DAVE_SET_LANG(' + JSON.stringify(currentLang) + ')');
+      if (r && r.catch) r.catch(() => {});
+    } catch { /* ignore */ }
+  }
 }
 
 /* ------------------------------- UI elements ------------------------------- */
 
 const $ = (id) => document.getElementById(id);
-const view = $('view');
+let view = null;
 const address = $('address');
 const addressForm = $('address-form');
 const btnBack = $('btn-back');
@@ -88,10 +92,21 @@ const confirmAccept = $('confirm-accept');
 let confirmOpen = false;
 let confirmResolve = null;
 let confirmReturnFocus = null;
-let historyRecordTimer = null;
 let continueEntries = [];
 let continueReturnFocus = null;
 let continueLoadToken = 0;
+
+const tabList = $('tab-list');
+const tabNewBtn = $('tab-new');
+const STAGE = $('stage');
+const START_URL = new URL('start.html', location.href).href;
+const SESSION_START = 'dave:start';
+const MAX_TABS = 50;
+const tabs = [];
+let activeTab = null;
+let tabSeq = 0;
+let sessionSaveTimer = null;
+let sessionReady = false;
 
 /* ------------------------------- Helpers ------------------------------- */
 
@@ -218,6 +233,7 @@ function normalize(input) {
 }
 
 function navigate(input) {
+  if (!view) return;
   // Address bar shows the player label — do not navigate on it
   if (String(input || '').trim().startsWith('🎬')) return;
   const url = normalize(input);
@@ -232,80 +248,50 @@ addressForm.addEventListener('submit', (e) => {
   address.blur();
 });
 
-btnBack.addEventListener('click', () => { if (view.canGoBack()) { api.allowNavigation(); view.goBack(); } });
-btnForward.addEventListener('click', () => { if (view.canGoForward()) { api.allowNavigation(); view.goForward(); } });
-btnReload.addEventListener('click', () => { api.allowNavigation(); view.reload(); });
+btnBack.addEventListener('click', () => { if (view && view.canGoBack()) { api.allowNavigation(); view.goBack(); } });
+btnForward.addEventListener('click', () => { if (view && view.canGoForward()) { api.allowNavigation(); view.goForward(); } });
+btnReload.addEventListener('click', () => { if (!view) return; api.allowNavigation(); view.reload(); });
 btnHardReload.addEventListener('click', () => {
+  if (!view) return;
   api.allowNavigation();
   view.reloadIgnoringCache();
   toast(t('nav.hardReloadToast'));
 });
-btnHome.addEventListener('click', () => view.loadURL(new URL('start.html', location.href).href));
+btnHome.addEventListener('click', () => {
+  if (!view) return;
+  api.allowNavigation();
+  view.loadURL(START_URL).catch(() => {});
+});
 
 function syncNav() {
+  if (!view) {
+    btnBack.disabled = true;
+    btnForward.disabled = true;
+    return;
+  }
   try {
     btnBack.disabled = !view.canGoBack();
     btnForward.disabled = !view.canGoForward();
   } catch { /* ignore */ }
 }
 
-view.addEventListener('dom-ready', () => {
-  syncNav();
-  try { view.setZoomFactor(1); } catch { /* ignore */ }
-  try {
-    const r = view.executeJavaScript('window.DAVE_SET_LANG && window.DAVE_SET_LANG(' + JSON.stringify(currentLang) + ')');
-    if (r && r.catch) r.catch(() => {});
-  } catch { /* ignore */ }
-  installAntiAdblockBypass();
-  scheduleBrowsingRecord();
-});
-
 function setVideoFullscreen(active) {
   document.documentElement.classList.toggle('video-fullscreen', Boolean(active));
 }
 
-view.addEventListener('enter-html-full-screen', () => setVideoFullscreen(true));
-view.addEventListener('leave-html-full-screen', () => setVideoFullscreen(false));
-
-view.addEventListener('did-start-loading', () => {
-  pageLoading.classList.remove('hidden');
-  loadIndicator.classList.remove('hidden');
-});
-
-view.addEventListener('did-stop-loading', () => {
-  pageLoading.classList.add('hidden');
-  loadIndicator.classList.add('hidden');
-  syncNav();
-  scheduleBrowsingRecord();
-  installAntiAdblockBypass();
-  try {
-    if (isPlayerUrl(view.getURL())) view.focus();
-  } catch { /* ignore */ }
-});
-
-view.addEventListener('did-start-navigation', (...a) => {
-  const ev = a[0] || {};
-  const isInPlace = a[2] ?? ev.isInPlace ?? false;
-  const isMain = a[3] ?? ev.isMainFrame ?? true;
-  if (isMain) clearTimeout(historyRecordTimer);
-  // Do not clear captured links: an ad redirect or fallback page should not lose what we found
-  if (isMain && !isInPlace) {
-    showPast = false;
-    setTimeout(() => { updateGroupStates(); updateCounters(); }, 60);
-  }
-});
-
 const isPlayerUrl = (url) => String(url || '').includes('/player.html?');
 
-function scheduleBrowsingRecord() {
-  clearTimeout(historyRecordTimer);
-  historyRecordTimer = setTimeout(() => {
-    historyRecordTimer = null;
+function scheduleBrowsingRecord(tab) {
+  if (!tab) return;
+  clearTimeout(tab.historyTimer);
+  tab.historyTimer = setTimeout(() => {
+    tab.historyTimer = null;
     let url = '';
     let title = '';
     try {
-      url = view.getURL();
-      title = view.getTitle();
+      if (!tab.view) return;
+      url = tab.view.getURL();
+      title = tab.view.getTitle();
     } catch { return; }
     if (!/^https?:\/\//i.test(url)) return;
     if (isPlayerUrl(url)) return;
@@ -313,32 +299,160 @@ function scheduleBrowsingRecord() {
   }, 600);
 }
 
-view.addEventListener('did-navigate', (...a) => {
-  const url = a[1] || (a[0] && a[0].url) || '';
-  setVideoFullscreen(false);
-  toastWrap.querySelectorAll('.toast.actionable').forEach((node) => node.remove());
-  address.value = url === 'about:blank' ? '' : (isPlayerUrl(url) ? t('address.playerLabel') : url);
-  address.blur();
-  syncNav();
-  updateGroupStates();
-  updateStar();
+function tabIsActive(tab) {
+  return Boolean(tab && tab === activeTab);
+}
 
-  // Restore this page's links if discovered before (after refresh or back)
-  if (url && url !== 'about:blank' && !isPlayerUrl(url)) {
-    api.restoreStreams(url).catch(() => {});
+function currentTabUrl(tab) {
+  if (!tab) return '';
+  if (tab.view) {
+    try {
+      const url = tab.view.getURL();
+      if (url) return url;
+    } catch { /* ignore */ }
   }
-});
+  return tab.url || '';
+}
 
-view.addEventListener('did-navigate-in-page', (...a) => {
-  const url = a[1] || (a[0] && a[0].url) || '';
-  const isMain = a[2] ?? (a[0] && a[0].isMainFrame) ?? true;
-  if (isMain) {
-    address.value = isPlayerUrl(url) ? t('address.playerLabel') : url;
-    scheduleBrowsingRecord();
-    installAntiAdblockBypass();
-  }
-  syncNav();
-});
+function isStartUrl(url) {
+  return Boolean(url) && url === START_URL;
+}
+
+function playerPageKeyFromUrl(url) {
+  try {
+    if (!isPlayerUrl(url)) return '';
+    const page = new URL(url).searchParams.get('page') || '';
+    return /^https?:\/\//i.test(page) ? pageKey(page) : '';
+  } catch { return ''; }
+}
+
+function updateLoadingUi() {
+  const loading = Boolean(activeTab && activeTab.loading);
+  pageLoading.classList.toggle('hidden', !loading);
+  loadIndicator.classList.toggle('hidden', !loading);
+}
+
+function attachTabEvents(tab) {
+  const wv = tab.view;
+  if (!wv || tab.wired) return;
+  tab.wired = true;
+
+  wv.addEventListener('dom-ready', () => {
+    tab.domReady = true;
+    if (tabIsActive(tab)) syncNav();
+    try { wv.setZoomFactor(1); } catch { /* ignore */ }
+    try {
+      const r = wv.executeJavaScript('window.DAVE_SET_LANG && window.DAVE_SET_LANG(' + JSON.stringify(currentLang) + ')');
+      if (r && r.catch) r.catch(() => {});
+    } catch { /* ignore */ }
+    installAntiAdblockBypass(tab);
+    scheduleBrowsingRecord(tab);
+  });
+
+  wv.addEventListener('enter-html-full-screen', () => {
+    if (tabIsActive(tab)) setVideoFullscreen(true);
+  });
+  wv.addEventListener('leave-html-full-screen', () => {
+    if (tabIsActive(tab)) setVideoFullscreen(false);
+  });
+
+  wv.addEventListener('did-start-loading', () => {
+    tab.loading = true;
+    if (tabIsActive(tab)) updateLoadingUi();
+  });
+
+  wv.addEventListener('did-stop-loading', () => {
+    tab.loading = false;
+    if (!tabIsActive(tab)) return;
+    updateLoadingUi();
+    syncNav();
+    scheduleBrowsingRecord(tab);
+    installAntiAdblockBypass(tab);
+    try {
+      if (isPlayerUrl(wv.getURL())) wv.focus();
+    } catch { /* ignore */ }
+  });
+
+  wv.addEventListener('did-start-navigation', (...a) => {
+    const ev = a[0] || {};
+    const isInPlace = a[2] ?? ev.isInPlace ?? false;
+    const isMain = a[3] ?? ev.isMainFrame ?? true;
+    if (isMain) clearTimeout(tab.historyTimer);
+    // Do not clear captured links: an ad redirect or fallback page should not lose what we found
+    if (tabIsActive(tab) && isMain && !isInPlace) {
+      showPast = false;
+      setTimeout(() => {
+        if (!tabIsActive(tab)) return;
+        updateGroupStates();
+        updateCounters();
+      }, 60);
+    }
+  });
+
+  wv.addEventListener('did-navigate', (...a) => {
+    const url = a[1] || (a[0] && a[0].url) || '';
+    tab.url = url || tab.url;
+    if (isPlayerUrl(url)) {
+      if (!tab.playerPageKey) tab.playerPageKey = playerPageKeyFromUrl(url);
+    } else {
+      tab.playerPageKey = '';
+    }
+    if (tabIsActive(tab)) {
+      playerPageKey = tab.playerPageKey;
+      setVideoFullscreen(false);
+      toastWrap.querySelectorAll('.toast.actionable').forEach((node) => node.remove());
+      address.value = url === 'about:blank' || isStartUrl(url)
+        ? '' : (isPlayerUrl(url) ? t('address.playerLabel') : url);
+      address.blur();
+      syncNav();
+      updateGroupStates();
+      updateStar();
+      updateLoadingUi();
+    }
+    // Restore this page's links if discovered before (after refresh or back)
+    if (url && url !== 'about:blank' && !isPlayerUrl(url)) {
+      api.restoreStreams(url).catch(() => {});
+    }
+    updateTabLabel(tab);
+    scheduleSessionSave();
+  });
+
+  wv.addEventListener('did-navigate-in-page', (...a) => {
+    const url = a[1] || (a[0] && a[0].url) || '';
+    const isMain = a[2] ?? (a[0] && a[0].isMainFrame) ?? true;
+    if (!isMain) return;
+    tab.url = url || tab.url;
+    if (isPlayerUrl(url)) {
+      if (!tab.playerPageKey) tab.playerPageKey = playerPageKeyFromUrl(url);
+    } else {
+      tab.playerPageKey = '';
+    }
+    scheduleBrowsingRecord(tab);
+    installAntiAdblockBypass(tab);
+    if (tabIsActive(tab)) {
+      playerPageKey = tab.playerPageKey;
+      address.value = isStartUrl(url) ? '' : (isPlayerUrl(url) ? t('address.playerLabel') : url);
+      syncNav();
+    }
+    updateTabLabel(tab);
+    scheduleSessionSave();
+  });
+
+  wv.addEventListener('page-title-updated', (...a) => {
+    tab.title = a[1] || (a[0] && a[0].title) || '';
+    if (tabIsActive(tab)) applyTitle(tab.title || '');
+    updateTabLabel(tab);
+    scheduleBrowsingRecord(tab);
+    scheduleSessionSave();
+  });
+
+  wv.addEventListener('did-fail-load', (...a) => {
+    const code = a[1] ?? (a[0] && a[0].errorCode);
+    const desc = a[2] || (a[0] && a[0].errorDescription) || String(code || '');
+    if (code === -3) return; // interrupted by another navigation
+    if (tabIsActive(tab)) toast(t('page.loadFailed', { desc }), 'err');
+  });
+}
 
 let appVersion = '';
 
@@ -348,16 +462,389 @@ function applyTitle(pageTitle) {
   document.title = clean ? `${clean}${suffix}` : `DAVE${appVersion ? ` ${appVersion}` : ''}`;
 }
 
-view.addEventListener('page-title-updated', (...a) => {
-  applyTitle(a[1] || (a[0] && a[0].title) || '');
-  scheduleBrowsingRecord();
+/* ------------------------------- Tabs ------------------------------- */
+
+function tabLabelFor(tab) {
+  const url = currentTabUrl(tab);
+  if (isPlayerUrl(url)) return tab.title || t('tabs.player');
+  if (!url || isStartUrl(url)) return t('tabs.new');
+  const title = String(tab.title || '').trim();
+  if (title && !['DAVE', 'Blob Video', 'Blob Browser'].includes(title)) return title;
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '') || t('tabs.new');
+  } catch { return t('tabs.new'); }
+}
+
+function updateTabLabel(tab) {
+  if (!tab || !tab.el) return;
+  const url = currentTabUrl(tab);
+  const label = tabLabelFor(tab);
+  if (tab.titleEl) tab.titleEl.textContent = label;
+  tab.el.title = isStartUrl(url) ? t('tabs.new') : (tab.title || url);
+  tab.el.setAttribute('aria-label', label);
+  if (tab.closeBtn) {
+    const closeLabel = t('tabs.close');
+    tab.closeBtn.title = closeLabel;
+    tab.closeBtn.setAttribute('aria-label', closeLabel);
+  }
+  if (tab.iconUse) {
+    let icon = '#i-globe';
+    if (isPlayerUrl(url)) icon = '#i-play';
+    tab.iconUse.setAttribute('href', icon);
+  }
+}
+
+function updateTabStripSelection() {
+  for (const tab of tabs) {
+    if (!tab.el) continue;
+    const active = tab === activeTab;
+    tab.el.classList.toggle('active', active);
+    tab.el.setAttribute('aria-selected', active ? 'true' : 'false');
+    tab.el.tabIndex = active ? 0 : -1;
+  }
+}
+
+function createTabElement(tab) {
+  const el = document.createElement('div');
+  el.className = 'tab';
+  el.dataset.tabId = String(tab.id);
+  el.setAttribute('role', 'tab');
+  el.setAttribute('aria-selected', 'false');
+  el.tabIndex = -1;
+
+  const icon = document.createElement('span');
+  icon.className = 'tab-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.innerHTML = '<svg class="ic"><use href="#i-globe"/></svg>';
+
+  const title = document.createElement('span');
+  title.className = 'tab-title';
+  title.dir = 'auto';
+
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'tab-close';
+  close.tabIndex = -1;
+  close.innerHTML = '<svg class="ic"><use href="#i-close"/></svg>';
+
+  el.append(icon, title, close);
+  tab.el = el;
+  tab.titleEl = title;
+  tab.closeBtn = close;
+  tab.iconUse = icon.querySelector('use');
+
+  el.addEventListener('click', (event) => {
+    if (event.target && event.target.closest && event.target.closest('.tab-close')) return;
+    activateTab(tab);
+  });
+  el.addEventListener('auxclick', (event) => {
+    if (event.button === 1) {
+      event.preventDefault();
+      closeTab(tab);
+    }
+  });
+  el.addEventListener('keydown', (event) => {
+    if (event.target !== el) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      activateTab(tab);
+    } else if (event.key === 'Delete') {
+      event.preventDefault();
+      closeTab(tab);
+    }
+  });
+  close.addEventListener('click', (event) => {
+    event.stopPropagation();
+    closeTab(tab);
+  });
+
+  updateTabLabel(tab);
+  return el;
+}
+
+function ensureTabView(tab) {
+  if (tab.view) return tab.view;
+  const wv = document.createElement('webview');
+  wv.className = 'tab-view';
+  wv.setAttribute('partition', 'persist:blob-video');
+  wv.setAttribute('allowpopups', '');
+  wv.setAttribute('plugins', '');
+  wv.setAttribute('src', tab.url || START_URL);
+  tab.view = wv;
+  tab.loading = true;
+  attachTabEvents(tab);
+  STAGE.insertBefore(wv, pageLoading);
+  return wv;
+}
+
+function syncActiveTabUi() {
+  if (!activeTab || !activeTab.view) return;
+  view = activeTab.view;
+  playerPageKey = activeTab.playerPageKey || '';
+  const url = currentTabUrl(activeTab);
+  address.value = !url || url === 'about:blank' || isStartUrl(url)
+    ? '' : (isPlayerUrl(url) ? t('address.playerLabel') : url);
+  applyTitle(activeTab.title || '');
+  syncNav();
+  updateStar();
+  updateGroupStates();
+  updateCounters();
+  updateLoadingUi();
+  updateTabStripSelection();
+}
+
+function activateTab(tab, { focusView = true } = {}) {
+  if (!tab || !tabs.includes(tab)) return;
+  if (refreshPending && refreshPending.tabId && refreshPending.tabId !== tab.id) {
+    cancelLinkRefresh();
+  }
+  if (activeTab === tab && tab.view) {
+    syncActiveTabUi();
+    if (focusView) { try { tab.view.focus(); } catch { /* ignore */ } }
+    return;
+  }
+  if (activeTab && activeTab.view && activeTab.view !== tab.view) {
+    if (document.documentElement.classList.contains('video-fullscreen')) {
+      try {
+        activeTab.view.executeJavaScript('document.fullscreenElement && document.exitFullscreen()').catch(() => {});
+      } catch { /* ignore */ }
+    }
+    activeTab.view.classList.remove('active');
+    if (activeTab.view.id === 'view') activeTab.view.removeAttribute('id');
+  }
+  activeTab = tab;
+  if (!tab.view) ensureTabView(tab);
+  view = tab.view;
+  view.id = 'view';
+  view.classList.add('active');
+  playerPageKey = tab.playerPageKey || '';
+  setVideoFullscreen(false);
+  toastWrap.querySelectorAll('.toast.actionable').forEach((node) => node.remove());
+  syncActiveTabUi();
+  if (focusView) {
+    try { view.focus(); } catch { /* ignore */ }
+  }
+  if (tab.el) {
+    try { tab.el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch { /* ignore */ }
+  }
+  updateTabStripSelection();
+  scheduleSessionSave();
+}
+
+function addTab(url, { activate = true, title = '', after = activeTab, focusAddress = false } = {}) {
+  if (tabs.length >= MAX_TABS) {
+    toast(t('tabs.limit'), 'err');
+    return null;
+  }
+  const resolved = url === SESSION_START ? START_URL : String(url || START_URL);
+  if (resolved !== START_URL && !/^https?:\/\//i.test(resolved)) return null;
+  const tab = {
+    id: ++tabSeq,
+    url: resolved,
+    title: resolved === START_URL ? '' : String(title || ''),
+    view: null,
+    el: null,
+    titleEl: null,
+    closeBtn: null,
+    iconUse: null,
+    loading: false,
+    historyTimer: null,
+    playerPageKey: '',
+    wired: false,
+    domReady: false,
+  };
+  const el = createTabElement(tab);
+  const at = after && tabs.includes(after) ? tabs.indexOf(after) + 1 : tabs.length;
+  if (after && after.el) tabList.insertBefore(el, after.el.nextSibling);
+  else tabList.appendChild(el);
+  tabs.splice(at, 0, tab);
+  updateTabStripSelection();
+  if (activate) {
+    activateTab(tab, { focusView: !focusAddress });
+    if (focusAddress) {
+      address.focus();
+      address.select();
+    }
+  }
+  scheduleSessionSave();
+  return tab;
+}
+
+function openNewTab(url = START_URL, { focusAddress = false } = {}) {
+  return addTab(url, { activate: true, focusAddress });
+}
+
+async function closeWindowWithoutTabs() {
+  clearTimeout(sessionSaveTimer);
+  sessionSaveTimer = null;
+  try { await api.saveTabs({ tabs: [], active: 0 }); } catch { /* ignore */ }
+  try { await api.closeWindow(); } catch { /* ignore */ }
+}
+
+async function closeTab(tab) {
+  if (!tab || !tabs.includes(tab)) return;
+  if (refreshPending && refreshPending.tabId === tab.id) cancelLinkRefresh();
+  clearTimeout(tab.historyTimer);
+  if (tab === recTargetTab) {
+    if (recording) {
+      recording = false;
+      stopRecordTimers();
+      setRecordButton(false);
+      toast(t('record.tabClosed'), 'err');
+    }
+    recTargetTab = null;
+    recTargetView = null;
+  }
+  const index = tabs.indexOf(tab);
+  const wasActive = tab === activeTab;
+  const next = wasActive && tabs.length > 1 ? (tabs[index + 1] || tabs[index - 1] || null) : null;
+
+  if (tab.view) {
+    try { tab.view.classList.remove('active'); } catch { /* ignore */ }
+    try { if (tab.view.id === 'view') tab.view.removeAttribute('id'); } catch { /* ignore */ }
+    try { tab.view.remove(); } catch { /* ignore */ }
+    tab.view = null;
+  }
+  if (tab.el) tab.el.remove();
+  tabs.splice(index, 1);
+
+  if (wasActive) {
+    activeTab = null;
+    view = null;
+    if (next) {
+      activateTab(next);
+    } else {
+      await closeWindowWithoutTabs();
+      return;
+    }
+  }
+  updateTabStripSelection();
+  if (!tabs.length) {
+    await closeWindowWithoutTabs();
+    return;
+  }
+  scheduleSessionSave();
+}
+
+function cycleTab(delta) {
+  if (tabs.length < 2) return;
+  let index = tabs.indexOf(activeTab);
+  if (index < 0) index = 0;
+  const next = tabs[(index + delta + tabs.length) % tabs.length];
+  if (next) activateTab(next);
+}
+
+function selectTab(index, allowLast = false) {
+  if (!tabs.length || !Number.isFinite(index) || index < 0) return;
+  if (index >= tabs.length) {
+    if (!allowLast) return;
+    index = tabs.length - 1;
+  }
+  const tab = tabs[index];
+  if (tab) activateTab(tab);
+}
+
+function sessionRecordForTab(tab) {
+  const url = currentTabUrl(tab);
+  if (isPlayerUrl(url)) {
+    try {
+      const page = new URL(url).searchParams.get('page') || '';
+      if (/^https?:\/\//i.test(page)) return { url: page, title: '' };
+    } catch { /* ignore */ }
+    return { url: SESSION_START, title: '' };
+  }
+  if (!url || isStartUrl(url)) return { url: SESSION_START, title: '' };
+  if (/^https?:\/\//i.test(url)) return { url, title: String(tab.title || '').slice(0, 300) };
+  return { url: SESSION_START, title: '' };
+}
+
+function sessionPayload() {
+  const active = activeTab ? tabs.indexOf(activeTab) : 0;
+  return {
+    tabs: tabs.map(sessionRecordForTab),
+    active: active < 0 ? 0 : active,
+  };
+}
+
+function saveSessionNow() {
+  if (!sessionReady) return;
+  try { api.saveTabs(sessionPayload()).catch(() => {}); } catch { /* ignore */ }
+}
+
+function scheduleSessionSave() {
+  if (!sessionReady) return;
+  clearTimeout(sessionSaveTimer);
+  sessionSaveTimer = setTimeout(() => {
+    sessionSaveTimer = null;
+    saveSessionNow();
+  }, 250);
+}
+
+async function restoreTabs() {
+  sessionReady = false;
+  let saved = null;
+  try { saved = await api.loadTabs(); } catch { /* first run */ }
+  const records = saved && Array.isArray(saved.tabs) ? saved.tabs.slice(0, MAX_TABS) : [];
+  for (const record of records) {
+    if (!record || typeof record.url !== 'string') continue;
+    const url = record.url === SESSION_START ? START_URL : record.url;
+    if (url !== START_URL && !/^https?:\/\//i.test(url)) continue;
+    addTab(url, { activate: false, after: null, title: record.title || '' });
+  }
+  if (!tabs.length) {
+    addTab(START_URL, { activate: false, after: null });
+    sessionReady = true;
+    if (tabs[0]) activateTab(tabs[0], { focusView: false });
+    return;
+  }
+  let activeIndex = Number(saved && saved.active);
+  if (!Number.isFinite(activeIndex) || activeIndex < 0) activeIndex = 0;
+  activeIndex = Math.floor(activeIndex);
+  if (activeIndex >= tabs.length) activeIndex = tabs.length - 1;
+  sessionReady = true;
+  activateTab(tabs[activeIndex], { focusView: false });
+}
+
+tabNewBtn.addEventListener('click', () => {
+  openNewTab(START_URL, { focusAddress: true });
 });
 
-view.addEventListener('did-fail-load', (...a) => {
-  const code = a[1] ?? (a[0] && a[0].errorCode);
-  const desc = a[2] || (a[0] && a[0].errorDescription) || String(code || '');
-  if (code === -3) return; // interrupted by another navigation
-  toast(t('page.loadFailed', { desc }), 'err');
+api.onTabCommand((command) => {
+  if (!command || confirmOpen) return;
+  if (document.querySelector('.modal:not(.hidden)')) return;
+  switch (command.action) {
+    case 'new':
+      openNewTab(START_URL, { focusAddress: true });
+      break;
+    case 'close':
+      if (activeTab) closeTab(activeTab);
+      break;
+    case 'next':
+      cycleTab(1);
+      break;
+    case 'prev':
+      cycleTab(-1);
+      break;
+    case 'select':
+      selectTab(Number(command.index), Boolean(command.last));
+      break;
+    case 'open':
+      if (/^https?:\/\//i.test(String(command.url || ''))) {
+        openNewTab(String(command.url), { focusAddress: false });
+      }
+      break;
+    default:
+      break;
+  }
+});
+
+window.addEventListener('beforeunload', () => {
+  if (!sessionReady) return;
+  try { api.saveTabsSync(sessionPayload()); } catch { /* ignore */ }
+});
+
+window.addEventListener('dave:language', () => {
+  for (const tab of tabs) updateTabLabel(tab);
 });
 
 /* ------------------------------- Links ------------------------------- */
@@ -690,8 +1177,10 @@ btnClear.addEventListener('click', () => {
 
 function openPlayer(stream, options = {}) {
   if (!options.fromRefresh) cancelLinkRefresh();
-  const page = options.page || stream.pageUrl || view.getURL() || '';
+  if (!view || !activeTab) return;
+  const page = options.page || stream.pageUrl || currentTabUrl(activeTab) || '';
   playerPageKey = pageKey(page);
+  activeTab.playerPageKey = playerPageKey;
   closeDrawer();
   const url = new URL('player.html', location.href);
   url.searchParams.set('src', stream.url);
@@ -803,6 +1292,10 @@ function cancelLinkRefresh() {
 function finishLinkRefresh(stream) {
   const pending = refreshPending;
   if (!pending) return;
+  if (pending.tabId && (!activeTab || activeTab.id !== pending.tabId)) {
+    cancelLinkRefresh();
+    return;
+  }
   clearTimeout(pending.timer);
   clearTimeout(pending.hintTimer);
   clearTimeout(pending.openTimer);
@@ -820,6 +1313,10 @@ function finishLinkRefresh(stream) {
 function scheduleRefreshOpen() {
   const pending = refreshPending;
   if (!pending || pending.openTimer) return;
+  if (pending.tabId && (!activeTab || activeTab.id !== pending.tabId)) {
+    cancelLinkRefresh();
+    return;
+  }
   pending.openTimer = setTimeout(() => {
     if (refreshPending !== pending) return;
     pending.openTimer = null;
@@ -837,6 +1334,7 @@ function beginLinkRefresh(payload) {
     toast(t('player.refreshNotFound'), 'err', { duration: 8000 });
     return;
   }
+  if (!activeTab) return;
   cancelLinkRefresh();
   const startedAt = Date.now();
   const pending = {
@@ -845,6 +1343,7 @@ function beginLinkRefresh(payload) {
     key: String((payload && payload.key) || ''),
     title: String((payload && payload.title) || ''),
     src: String((payload && payload.src) || ''),
+    tabId: activeTab.id,
     startedAt,
     timer: null,
     hintTimer: null,
@@ -1344,11 +1843,12 @@ function renderAdblock(state) {
   if (toggle) toggle.checked = Boolean(state.enabled);
 }
 
-function installAntiAdblockBypass() {
+function installAntiAdblockBypass(tab = activeTab) {
+  if (!tab || !tab.view) return;
   let url = '';
-  try { url = view.getURL(); } catch { return; }
+  try { url = tab.view.getURL(); } catch { return; }
   if (!/^https?:\/\//i.test(url) || isPlayerUrl(url)) return;
-  view.executeJavaScript(ANTI_ADBLOCK_BYPASS).catch(() => {});
+  tab.view.executeJavaScript(ANTI_ADBLOCK_BYPASS).catch(() => {});
 }
 
 btnAdblock.addEventListener('click', async () => {
@@ -1777,9 +2277,13 @@ function renderContinueWatching() {
 async function openContinueEntry(entry) {
   if (!entry || !entry.streamUrl) return;
   cancelLinkRefresh();
+  const targetTab = activeTab;
+  const targetView = view;
+  if (!targetTab || !targetView) return;
   if (!playerToken) {
     try { playerToken = await api.playerToken(); } catch { /* ignore */ }
   }
+  if (!tabs.includes(targetTab) || targetTab.view !== targetView) return;
   const url = new URL('player.html', location.href);
   url.searchParams.set('src', entry.streamUrl);
   url.searchParams.set('type', entry.type || 'file');
@@ -1789,10 +2293,11 @@ async function openContinueEntry(entry) {
   if (entry.key) url.searchParams.set('key', entry.key);
   url.searchParams.set('resume', '1');
   url.searchParams.set('t', playerToken);
-  playerPageKey = pageKey(entry.pageUrl || entry.ref || '');
+  targetTab.playerPageKey = pageKey(entry.pageUrl || entry.ref || '');
+  if (activeTab === targetTab) playerPageKey = targetTab.playerPageKey;
   closeContinueWatching();
   api.allowNavigation();
-  view.loadURL(url.href).catch(() => toast(t('card.playerOpenFailed'), 'err'));
+  targetView.loadURL(url.href).catch(() => toast(t('card.playerOpenFailed'), 'err'));
 }
 
 function openContinueWatching() {
@@ -1913,6 +2418,8 @@ let recording = false;
 let recTimer = null;
 let recWatch = null;
 let recStartedAt = 0;
+let recTargetTab = null;
+let recTargetView = null;
 
 const REC_START = `(() => {
   if (window.__bvRec && window.__bvRec.rec && window.__bvRec.rec.state !== 'inactive') return 'busy';
@@ -2073,9 +2580,18 @@ function setRecordButton(on) {
 
 btnRecord.addEventListener('click', async () => {
   if (!recording) {
+    if (!view || !activeTab) return;
+    const targetTab = activeTab;
+    const targetView = view;
     let res = '';
-    try { res = await view.executeJavaScript(REC_START, true); } catch { res = 'error'; }
+    try { res = await targetView.executeJavaScript(REC_START, true); } catch { res = 'error'; }
     if (String(res).startsWith('recording')) {
+      if (!tabs.includes(targetTab) || targetTab.view !== targetView) {
+        try { await targetView.executeJavaScript(REC_STOP); } catch { /* ignore */ }
+        return;
+      }
+      recTargetTab = targetTab;
+      recTargetView = targetView;
       recording = true;
       recStartedAt = Date.now();
       setRecordButton(true);
@@ -2089,8 +2605,15 @@ btnRecord.addEventListener('click', async () => {
 
       // watch the real recorder state (in case it stops for any reason)
       recWatch = setInterval(async () => {
+        if (!recTargetTab || !recTargetView || !tabs.includes(recTargetTab)
+          || recTargetTab.view !== recTargetView) {
+          recording = false;
+          stopRecordTimers();
+          setRecordButton(false);
+          return;
+        }
         try {
-          const st = await view.executeJavaScript("window.__bvRec ? window.__bvRec.rec.state : 'none'");
+          const st = await recTargetView.executeJavaScript("window.__bvRec ? window.__bvRec.rec.state : 'none'");
           if (st === 'inactive' || st === 'none') {
             recording = false;
             stopRecordTimers();
@@ -2108,7 +2631,10 @@ btnRecord.addEventListener('click', async () => {
     return;
   }
 
-  try { await view.executeJavaScript(REC_STOP); } catch { /* ignore */ }
+  if (recTargetView && recTargetTab && tabs.includes(recTargetTab)
+    && recTargetTab.view === recTargetView) {
+    try { await recTargetView.executeJavaScript(REC_STOP); } catch { /* ignore */ }
+  }
   recording = false;
   stopRecordTimers();
   setRecordButton(false);
@@ -2145,7 +2671,11 @@ api.onRecordDone(async ({ path, filename, error }) => {
 
   // auto-split the recording at track change times
   let segments = null;
-  try { segments = await view.executeJavaScript('window.__bvLastSegments || null'); } catch { /* ignore */ }
+  try {
+    const recordView = recTargetTab && recTargetView && tabs.includes(recTargetTab)
+      && recTargetTab.view === recTargetView ? recTargetView : null;
+    if (recordView) segments = await recordView.executeJavaScript('window.__bvLastSegments || null');
+  } catch { /* ignore */ }
   const boundaries = segments && Array.isArray(segments.boundaries) ? segments.boundaries : [];
   const recDuration = segments && Number(segments.duration) ? Number(segments.duration) : 0;
 
@@ -2663,9 +3193,16 @@ api.onGuideToggle(toggleGuide);
 /* ------------------------------- Global events ------------------------------- */
 
 api.onNavOpen((url) => navigate(url));
-api.onGuestCrashed(() => {
-  toast(t('page.stopped'), 'err');
-  view.reload();
+api.onGuestCrashed((info) => {
+  const crashId = info && typeof info === 'object' ? info.id : null;
+  const target = crashId == null ? null : tabs.find((tab) => {
+    if (!tab.view) return false;
+    try { return tab.view.getWebContentsId() === crashId; } catch { return false; }
+  });
+  if (!target) return;
+  if (target === activeTab) toast(t('page.stopped'), 'err');
+  target.loading = true;
+  try { target.view.reload(); } catch { /* ignore */ }
 });
 
 document.addEventListener('keydown', (e) => {
@@ -2921,6 +3458,13 @@ if (updateAutoCheckbox) updateAutoCheckbox.addEventListener('change', async () =
     renderBookmarksBar();
   } catch { /* ignore */ }
   try {
+    await restoreTabs();
+  } catch {
+    sessionReady = true;
+    if (!tabs.length) addTab(START_URL, { activate: true, after: null });
+    else if (!activeTab) activateTab(tabs[0], { focusView: false });
+  }
+  try {
     const list = await api.getStreams();
     list.forEach(addStream);
   } catch { /* ignore */ }
@@ -2929,6 +3473,7 @@ if (updateAutoCheckbox) updateAutoCheckbox.addEventListener('change', async () =
     if (Array.isArray(jobs)) jobs.forEach((job) => applyDownloadEvent(job, true));
   } catch { /* ignore */ }
   await initUpdateUi();
-  updateCounters();
-  syncNav();
+  if (!tabs.length) addTab(START_URL, { activate: true, after: null });
+  if (activeTab) syncActiveTabUi();
+  else syncNav();
 })();

@@ -4,6 +4,57 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.13.0] — 2026-12-30
+
+### Features
+- **True tabs.** A new tab strip sits under the toolbar. Every tab is an independent
+  `<webview>` in the same persistent browsing session, with its own page,
+  back/forward history, clean player and title. Switching tabs updates the
+  address bar, window title, navigation buttons, bookmark star, tab strip and
+  all page-specific panels.
+- Open a tab with **+**, **Ctrl+T**, or **Open link in new tab** in a link's
+  right-click menu. Close it with the tab's ×, a middle-click, or **Ctrl+W**.
+  **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle tabs; **Ctrl+1** to **Ctrl+9**
+  select a tab (Ctrl+9 goes to the last one). Closing the last tab closes the
+  window.
+- **Session restore.** Open tabs are saved to `tabs.json` in the DAVE profile
+  with their URLs, titles and the active tab index. They are restored at the
+  next start: the active tab loads immediately and background tabs load when
+  first selected. A tab that was showing the clean player reopens its source
+  page, and a tab on DAVE's start page reopens as a new tab. The session file is
+  validated and limited to 50 tabs; a synchronous save on window close catches
+  changes made just before quitting.
+- The clean player's tab keeps the video title, and the start page no longer
+  displays its local file path in the address bar.
+
+### Fixes and internals
+- Playback protection is now tracked per tab. A video in one tab no longer arms
+  the navigation guard for other tabs, and navigating one tab does not disarm
+  another tab's guard.
+- Recording remembers the tab where it started. Switching tabs keeps the
+  recording running and the stop button acts on that tab. Closing the recording
+  tab stops it with a notice.
+- A crashed tab now reloads only that tab instead of the active one, and close
+  events from tabs being torn down no longer show a crash notice.
+- A pending fresh-link refresh or fullscreen video is canceled cleanly when its
+  tab is closed or another tab is selected.
+
+### Tests and documentation
+- Added audit coverage for opening and switching tabs, titles and address
+  updates, session saving, active-tab selection, closing the active tab,
+  opening a link through the tab command, and session-file sanitization.
+- Extended the UI test to create and close tabs with **Ctrl+T**, **Ctrl+W**,
+  **Ctrl+Tab**, **Ctrl+Shift+Tab** and **Ctrl+1/2**, including from inside a
+  page (guest focus), and to verify the saved session.
+- Verified a real two-tab session across two launches: both tabs and the active
+  tab were restored, and closing the active tab loaded the remaining tab.
+- The installed build passes **128/128** audit checks and the UI test. A real
+  two-tab session was also restored in a fresh launch of the installed build.
+- Updated the README, developer guide, website, Arabic text, in-app user guide,
+  version references and documentation screenshots (now showing the tab strip).
+
+---
+
 ## [5.12.0] — 2026-12-30
 
 ### Features

@@ -51,6 +51,7 @@ html, body {
 #app { display: flex; flex-direction: column; height: 100vh; position: relative; }
 .hidden { display: none !important; }
 html.video-fullscreen #topbar,
+html.video-fullscreen #tabstrip,
 html.video-fullscreen #bookmarks-bar,
 html.video-fullscreen #update-bar,
 html.video-fullscreen #sidebar { display: none; }
@@ -77,6 +78,51 @@ html.video-fullscreen #sidebar { display: none; }
   border: 1px solid var(--line-soft); border-radius: 12px; background: rgba(255, 255, 255, .025); flex: 0 0 auto;
 }
 .actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+
+/* ------------------------------ Tab strip ------------------------------ */
+#tabstrip {
+  display: flex; align-items: center; gap: 6px; height: 38px; padding: 0 10px;
+  background: linear-gradient(180deg, rgba(9, 15, 25, .96), rgba(7, 12, 20, .9));
+  border-bottom: 1px solid var(--line); flex: 0 0 auto; z-index: 18; position: relative;
+}
+#tab-list {
+  display: flex; align-items: center; gap: 4px; flex: 0 0 auto; width: max-content; max-width: calc(100% - 40px); min-width: 0; height: 100%;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding-top: 5px;
+}
+#tab-list::-webkit-scrollbar { display: none; }
+.tab {
+  position: relative; display: flex; align-items: center; gap: 7px; height: 31px;
+  flex: 0 1 210px; width: 210px; min-width: 92px; max-width: 230px; padding: 0 6px 0 11px;
+  border: 1px solid transparent; border-radius: 9px; color: #94a7c0; background: transparent;
+  cursor: pointer; user-select: none; outline: none; transition: background .15s, border-color .15s, color .15s;
+}
+.tab:hover { background: rgba(255, 255, 255, .045); color: #d6e3f5; }
+.tab.active {
+  background: linear-gradient(180deg, #172539, #111b2b); border-color: #243851; color: var(--text);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .25);
+}
+.tab.active::after {
+  content: ''; position: absolute; inset-inline: 10px; bottom: -1px; height: 2px; border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+}
+.tab-icon { width: 17px; height: 17px; display: grid; place-items: center; flex: 0 0 auto; color: #7f95b3; }
+.tab.active .tab-icon { color: #a8c9ff; }
+.tab-icon .ic { width: 14px; height: 14px; }
+.tab-title { flex: 1; min-width: 0; font-size: 12px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tab-close {
+  width: 18px; height: 18px; padding: 0; border: 0; border-radius: 5px; background: transparent;
+  color: #7588a2; display: grid; place-items: center; cursor: pointer; opacity: 0; flex: 0 0 auto;
+}
+.tab-close .ic { width: 11px; height: 11px; }
+.tab:hover .tab-close, .tab.active .tab-close, .tab:focus-within .tab-close { opacity: 1; }
+.tab-close:hover { color: #fff; background: rgba(255, 255, 255, .1); }
+.tab-new {
+  width: 30px; height: 30px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 8px;
+  border: 1px solid #1d2d42; background: rgba(255, 255, 255, .025); color: #92a9c5; cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s;
+}
+.tab-new:hover { color: #fff; border-color: #2f4a6a; background: #15243a; }
+.tab-new .ic { width: 15px; height: 15px; }
 
 .icon-btn {
   display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 10px;
@@ -205,7 +251,8 @@ select.chip.select option, .dark-select option { background: #0d1420; color: #e9
 }
 .side-section { border-top: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; flex: 0 0 auto; max-height: 42%; }
 #stage { position: relative; flex: 1; min-width: 0; background: #000; }
-#view { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #0a0e15; }
+.tab-view { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #0a0e15; visibility: hidden; pointer-events: none; z-index: 1; }
+.tab-view.active { visibility: visible; pointer-events: auto; z-index: 2; }
 #page-loading { position: absolute; inset-inline: 0; top: 0; height: 2px; background: rgba(76, 141, 255, .12); overflow: hidden; z-index: 4; }
 #page-loading .bar { width: 40%; height: 100%; background: linear-gradient(90deg, transparent, var(--accent), transparent); animation: loadSlide 1.1s ease-in-out infinite; }
 @keyframes loadSlide { 0% { transform: translateX(-120%); } 100% { transform: translateX(320%); } }

@@ -85,6 +85,11 @@
       </div>
     </header>
 
+    <div id="tabstrip">
+      <div id="tab-list" role="tablist" aria-label="Tabs" data-i18n-aria="tabs.label"></div>
+      <button id="tab-new" class="tab-new" type="button" data-i18n-title="tabs.new" data-i18n-aria="tabs.new"><svg class="ic"><use href="#i-plus"/></svg></button>
+    </div>
+
     <div id="update-bar" class="update-bar hidden" role="status" aria-live="polite">
       <span class="update-icon" aria-hidden="true"><svg class="ic"><use href="#i-download"/></svg></span>
       <span id="update-text" class="update-text"></span>
@@ -137,7 +142,6 @@
       </aside>
 
       <main id="stage">
-        <webview id="view" src="start.html" partition="persist:blob-video" allowpopups plugins></webview>
         <div id="page-loading" class="hidden"><div class="bar"></div></div>
       </main>
     </div>
@@ -382,6 +386,16 @@
           </section>
 
           <section class="guide-section">
+            <h3 data-i18n="guide.tabsTitle">Tabs and session restore</h3>
+            <ul class="guide-list">
+              <li data-i18n="guide.tabs1">Open a new tab with the + button or Ctrl+T. Switch tabs by clicking them, or with Ctrl+Tab and Ctrl+Shift+Tab. Close the current tab with Ctrl+W.</li>
+              <li data-i18n="guide.tabs2">Ctrl+1 to Ctrl+9 jump to a tab; Ctrl+9 goes to the last tab. Middle-click a tab to close it.</li>
+              <li data-i18n="guide.tabs3">Open tabs are restored when DAVE starts. A tab that was showing the clean player reopens its source page, and the start page is restored as a new tab.</li>
+              <li data-i18n="guide.tabs4">A restored tab loads when you first select it. Closing the last tab closes the window.</li>
+            </ul>
+          </section>
+
+          <section class="guide-section">
             <h3 data-i18n="guide.protectTitle">Protection while watching</h3>
             <ul class="guide-list">
               <li data-i18n="guide.protect1">While a video is present, DAVE blocks page pop-ups and stops the page from navigating or redirecting to other websites. DAVE’s own buttons, address bar and back/forward controls still work.</li>
@@ -427,6 +441,7 @@
               <li data-i18n="guide.save4">Add the current page to bookmarks with the star button in the address bar.</li>
               <li data-i18n="guide.save5">Some DRM-protected videos cannot be opened in the clean player or downloaded. Try the site's own player, or use Record for audio.</li>
               <li data-i18n="guide.save6">Pause a download and resume it later, even after closing DAVE. Network failures are retried automatically; use Retry if a download still fails. Cancel deletes the partial file.</li>
+              <li data-i18n="guide.save7">Recording continues while you switch tabs. Closing the tab that is recording stops that recording.</li>
             </ul>
           </section>
 
@@ -450,6 +465,10 @@
                 <tr><td><kbd>F</kbd></td><td data-i18n="guide.keyFullscreen">Fullscreen (clean player)</td></tr>
                 <tr><td><kbd>M</kbd></td><td data-i18n="guide.keyMute">Mute (clean player)</td></tr>
                 <tr><td><kbd>P</kbd></td><td data-i18n="guide.keyPip">Picture in picture (clean player)</td></tr>
+                <tr><td><kbd>Ctrl</kbd> + <kbd>T</kbd></td><td data-i18n="guide.keyNewTab">New tab</td></tr>
+                <tr><td><kbd>Ctrl</kbd> + <kbd>W</kbd></td><td data-i18n="guide.keyCloseTab">Close tab</td></tr>
+                <tr><td><kbd>Ctrl</kbd> + <kbd>Tab</kbd></td><td data-i18n="guide.keySwitchTab">Next or previous tab</td></tr>
+                <tr><td><kbd>Ctrl</kbd> + <kbd>1</kbd>…<kbd>9</kbd></td><td data-i18n="guide.keyTabNumber">Jump to tab 1–9</td></tr>
                 <tr><td><kbd>Ctrl</kbd> + <kbd>H</kbd></td><td data-i18n="guide.keyHistory">Open browsing history</td></tr>
                 <tr><td><kbd>F1</kbd></td><td data-i18n="guide.keyGuide">Open or close this guide</td></tr>
                 <tr><td><kbd>Esc</kbd></td><td data-i18n="guide.keyEscape">Close dialogs</td></tr>
