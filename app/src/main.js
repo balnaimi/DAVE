@@ -1408,6 +1408,19 @@ function parseVariantUrls(text, baseUrl) {
   return urls;
 }
 
+/** Alternate audio/subtitle playlists referenced by a master manifest */
+function parseMediaUrls(text, baseUrl) {
+  const urls = [];
+  for (const line of String(text).split(/\r?\n/)) {
+    const value = line.trim();
+    if (!value.startsWith('#EXT-X-MEDIA')) continue;
+    const match = /\bURI="([^"]+)"/.exec(value);
+    if (!match) continue;
+    try { urls.push(new URL(match[1], baseUrl).href); } catch { /* ignore */ }
+  }
+  return urls;
+}
+
 async function fetchPlaylistText(url, referer) {
   const browsing = session.fromPartition(PARTITION);
   const ses = proxySession || browsing;
@@ -1512,25 +1525,30 @@ async function inspectPlaylist(item) {
   const text = await fetchPlaylistText(item.url, item.frameUrl || item.pageUrl);
   if (!text.includes('#EXT-X-STREAM-INF')) return;
 
-  const urls = parseVariantUrls(text, item.url).filter((u) => u !== item.url);
-  if (!urls.length) return;
+  const variantUrls = parseVariantUrls(text, item.url).filter((u) => u !== item.url);
+  if (!variantUrls.length) return;
+  const mediaUrls = parseMediaUrls(text, item.url).filter((u) => u !== item.url);
+  const variantSet = new Set(variantUrls);
+  const childUrls = new Set([...variantUrls, ...mediaUrls]);
+  item.variants = variantUrls.length;
 
-  item.variants = urls.length;
   const hiddenIds = [];
   const hiddenSet = new Set();
   const masterKey = hlsMapKey(item.pageUrl, item.url);
   const variantNames = new Set();
 
-  for (const childUrl of urls) {
+  for (const childUrl of childUrls) {
     const childKey = hlsMapKey(item.pageUrl, childUrl);
     if (childKey === masterKey) continue;
     const childId = crypto.createHash('sha1').update(childUrl).digest('hex').slice(0, 12);
     variantIndex.set(childUrl, item.id);
     hlsVariantKey.set(childKey, item.id);
-    const nameKey = hlsVariantNameKey(item.pageUrl, childUrl);
-    if (nameKey) {
-      hlsVariantName.set(nameKey, item.id);
-      variantNames.add(nameKey);
+    if (variantSet.has(childUrl)) {
+      const nameKey = hlsVariantNameKey(item.pageUrl, childUrl);
+      if (nameKey) {
+        hlsVariantName.set(nameKey, item.id);
+        variantNames.add(nameKey);
+      }
     }
 
     const candidates = new Set([childId]);
@@ -3658,6 +3676,95 @@ async function runSelfTest(fileUrl) {
   console.log('SELFTEST_RESULT:' + JSON.stringify(result));
   win.destroy();
   app.exit(result.ok ? 0 : 1);
+}
+
+/** Hidden sniffing check for HLS masters with a separate audio group. */
+async function runAudioGroupTest() {
+  attachSniffer();
+  settings.autoSniff = true;
+  let server = null;
+  let win = null;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const http = require('node:http');
+    const port = await new Promise((resolve) => {
+      server = http.createServer((req, res) => {
+        const reqUrl = new URL(req.url, 'http://127.0.0.1');
+        if (reqUrl.pathname === '/page.html') {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+          res.end(`<!doctype html><title>Hidden audio group test</title><script>
+            (async () => {
+              await fetch('/hls/master.m3u8').catch(() => {});
+              await fetch('/hls/audio/track-1/audio.m3u8').catch(() => {});
+            })();
+          </script>`);
+          return;
+        }
+        if (reqUrl.pathname === '/hls/master.m3u8') {
+          res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+          res.end(['#EXTM3U', '#EXT-X-VERSION:4',
+            '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Default",LANGUAGE="und",AUTOSELECT=YES,DEFAULT=YES,URI="audio/track-1/audio.m3u8"',
+            '#EXT-X-STREAM-INF:BANDWIDTH=1247150,RESOLUTION=1280x720,AUDIO="audio"',
+            'video/video.m3u8', ''].join('\n'));
+          return;
+        }
+        if (/\.m3u8$/.test(reqUrl.pathname)) {
+          res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+          res.end(['#EXTM3U', '#EXT-X-TARGETDURATION:10', '#EXTINF:10,', 'segment.ts', '#EXT-X-ENDLIST', ''].join('\n'));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+    });
+    const page = `http://127.0.0.1:${port}/page.html`;
+    win = new BrowserWindow({
+      width: 900, height: 600, show: false,
+      webPreferences: { partition: PARTITION, sandbox: false, backgroundThrottling: false },
+    });
+    await win.loadURL(page);
+    const deadline = Date.now() + 10000;
+    let result = null;
+    while (Date.now() < deadline) {
+      await sleep(250);
+      const testStreams = [...streams.values()].filter((s) => s.pageUrl === page);
+      const master = testStreams.find((s) => s.kind === 'hls' && s.variants > 0);
+      const audio = testStreams.find((s) => s.kind === 'hls' && /\/audio\/track-1\/audio\.m3u8$/.test(s.url));
+      if (master && audio) {
+        const visible = testStreams.filter((s) => !s.hidden);
+        result = {
+          ok: master.variants === 1 && !master.hidden
+            && audio.hidden === true && audio.parentId === master.id
+            && visible.length === 1 && visible[0].id === master.id,
+          master: { id: master.id, variants: master.variants, hidden: master.hidden },
+          audio: { hidden: audio.hidden, parentMatched: audio.parentId === master.id },
+          total: testStreams.length,
+          visible: visible.map((s) => s.id),
+        };
+        break;
+      }
+    }
+    if (!result) {
+      result = {
+        ok: false,
+        error: 'The master/audio cards did not settle',
+        streams: [...streams.values()].filter((s) => s.pageUrl === page)
+          .map((s) => ({ kind: s.kind, hidden: s.hidden, variants: s.variants, url: s.url.slice(0, 160) })),
+      };
+    }
+    console.log('AUDIO_GROUP_RESULT:' + JSON.stringify(result));
+    try { win.destroy(); } catch { /* ignore */ }
+    try { if (server && server.closeAllConnections) server.closeAllConnections(); } catch { /* ignore */ }
+    try { if (server) server.close(); } catch { /* ignore */ }
+    app.exit(result.ok ? 0 : 1);
+  } catch (e) {
+    console.log('AUDIO_GROUP_RESULT:' + JSON.stringify({ ok: false, error: String((e && e.message) || e) }));
+    try { if (win) win.destroy(); } catch { /* ignore */ }
+    try { if (server && server.closeAllConnections) server.closeAllConnections(); } catch { /* ignore */ }
+    try { if (server) server.close(); } catch { /* ignore */ }
+    app.exit(1);
+  }
 }
 
 async function runScreenshot(outPath) {
@@ -6153,6 +6260,78 @@ async function runAudit() {
       try { if (dedupeServer) dedupeServer.close(); } catch { /* ignore */ }
     }
 
+    /* ---------- 7j2) HLS alternate audio group stays under the master ---------- */
+    let audioGroupServer = null;
+    try {
+      const http = require('node:http');
+      const audioGroupPort = await new Promise((resolve) => {
+        audioGroupServer = http.createServer((req, res) => {
+          const reqUrl = new URL(req.url, 'http://127.0.0.1');
+          if (reqUrl.pathname === '/page.html') {
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+            res.end(`<!doctype html><title>HLS audio group</title><script>
+              (async () => {
+                await fetch('/hls/master.m3u8').catch(() => {});
+                await fetch('/hls/audio/track-1/audio.m3u8').catch(() => {});
+              })();
+            </script>`);
+            return;
+          }
+          if (reqUrl.pathname === '/hls/master.m3u8') {
+            res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+            res.end(['#EXTM3U', '#EXT-X-VERSION:4',
+              '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Default",LANGUAGE="und",AUTOSELECT=YES,DEFAULT=YES,URI="audio/track-1/audio.m3u8"',
+              '#EXT-X-STREAM-INF:BANDWIDTH=1247150,RESOLUTION=1280x720,AUDIO="audio"',
+              'video/video.m3u8', ''].join(String.fromCharCode(10)));
+            return;
+          }
+          if (/\.m3u8$/.test(reqUrl.pathname)) {
+            res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+            res.end(['#EXTM3U', '#EXT-X-TARGETDURATION:10', '#EXTINF:10,', 'segment.ts', '#EXT-X-ENDLIST', '']
+              .join(String.fromCharCode(10)));
+            return;
+          }
+          res.writeHead(404);
+          res.end();
+        });
+        audioGroupServer.listen(0, '127.0.0.1', () => resolve(audioGroupServer.address().port));
+      });
+      const audioGroupPage = `http://127.0.0.1:${audioGroupPort}/page.html`;
+      await view(audioGroupPage);
+      let audioGroupState = null;
+      for (let i = 0; i < 24; i += 1) {
+        await sleep(500);
+        const testStreams = [...streams.values()].filter((s) => s.pageUrl === audioGroupPage);
+        const master = testStreams.find((s) => s.kind === 'hls' && s.variants > 0);
+        const audio = testStreams.find((s) => s.kind === 'hls' && /\/audio\/track-1\/audio\.m3u8$/.test(s.url));
+        if (master && audio) {
+          audioGroupState = {
+            master: master.id,
+            variants: master.variants,
+            total: testStreams.length,
+            visible: testStreams.filter((s) => !s.hidden).map((s) => s.id),
+            audioHidden: audio.hidden === true,
+            audioParent: audio.parentId === master.id,
+          };
+          break;
+        }
+      }
+      await sleep(700);
+      const audioGroupUi = await ui(`(() => {
+        const group = [...document.querySelectorAll('#stream-list .group')]
+          .find((g) => /HLS audio group/.test(g.querySelector('.group-title')?.textContent || ''));
+        return { cards: group ? group.querySelectorAll('.card').length : 0 };
+      })()`);
+      add('sniff.hls-audio-group', Boolean(audioGroupState && audioGroupState.variants === 1
+        && audioGroupState.audioHidden === true && audioGroupState.audioParent === true
+        && audioGroupState.visible.length === 1 && audioGroupState.visible[0] === audioGroupState.master
+        && audioGroupUi.cards === 1), { ...(audioGroupState || {}), ...audioGroupUi });
+    } catch (e) {
+      add('sniff.hls-audio-group', false, { error: String((e && e.message) || e) });
+    } finally {
+      try { if (audioGroupServer) audioGroupServer.close(); } catch { /* ignore */ }
+    }
+
     /* ---------- 7k) Updates ---------- */
     let updateServer = null;
     try {
@@ -7256,6 +7435,7 @@ if (!singleLock) {
 
     const args = process.argv.slice(1);
     if (args.includes('--selftest')) return runSelfTest();
+    if (args.includes('--audio-group-test')) return runAudioGroupTest();
     if (args.includes('--smoke')) return runSmoke();
     if (args.includes('--ui-test')) return runUiTest();
     if (args.includes('--proxy-debug')) return runProxyDebug();

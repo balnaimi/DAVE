@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.13.3-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.13.4-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -171,6 +171,8 @@ recording, bookmarks, hardware acceleration, player shortcuts and troubleshootin
   **Watch clean**.
 - **HLS and DASH** streams play in the clean player through Shaka Player. Direct files use the native
   video element. The player library is bundled locally, so playback does not need a CDN.
+- When an HLS master playlist separates audio or subtitle tracks, DAVE keeps the master and hides the
+  audio-only entries, so **Watch clean** plays the picture together with its sound.
 - Wide, square and vertical videos keep their full frame in the clean player. The video fits inside the
   window with black bars when needed, so the playback controls stay visible; use fullscreen or **F** for
   a larger view.

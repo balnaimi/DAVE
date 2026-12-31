@@ -24,6 +24,8 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
 - HLS playlist URLs are compared after dropping ephemeral auth query parameters, scoped per page, so
   token-refreshed playlists and their child variants collapse into one card. Playlist inspection tries
   the browser identity with a Chrome fallback and referer/origin/bare profiles with browsing cookies.
+  It also resolves `#EXT-X-MEDIA` audio/subtitle URIs and hides those child playlists behind the
+  master, so an audio-only rendition is never offered as a separate Watch clean card.
 - Clean viewing: each video card's watch action is the primary action, and a ready notification opens the
   best stream on the current page. Auto-clean (`settings.autoCleanPlayer`, off by default) opens detected
   videos in the clean player after a short settle delay; `settings.autoCleanExcluded` keeps per-site
@@ -110,13 +112,18 @@ npm ci
 ```bash
 ./node_modules/electron/dist/electron --no-sandbox . --audit
 ./node_modules/electron/dist/electron --no-sandbox . --ui-test
+./node_modules/electron/dist/electron --no-sandbox . --audio-group-test
 ```
+
+`--audio-group-test` is a hidden-window sniff test: it loads a local HLS master with a separate audio
+group and verifies that the audio-only playlist is folded under the master. It never shows a window,
+so it can run without interrupting the desktop.
 
 `--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, pop-up
 blocking, playback guard rules, the clean-watch label/controls, the active clean-player card and its return
 to Watch clean, the in-app guide and its translations, the player
 (HLS/DASH/disguised-TS/direct/error and engine selection), quality and audio menu selection, playback speed
-and its persistence, picture-in-picture, media browser-identity and Chrome fallback, download pause/resume/persistence and automatic retry, HLS quality-variant dedupe,
+and its persistence, picture-in-picture, media browser-identity and Chrome fallback, download pause/resume/persistence and automatic retry, HLS quality-variant dedupe, HLS alternate audio groups,
 clean-player fullscreen, subtitle discovery and local subtitle loading, resume playback positions,
 update checking and verified update downloads, browser user-agent stability, browsing history
 recording/search/removal, themed confirmation dialogs, automatic anti-adblock bypass with no allow-ads prompt, latest-link

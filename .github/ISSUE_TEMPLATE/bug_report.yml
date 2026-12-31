@@ -12,7 +12,7 @@ body:
     attributes:
       label: DAVE version
       description: Shown in the top bar or Settings → Version.
-      placeholder: "5.13.3"
+      placeholder: "5.13.4"
     validations:
       required: true
   - type: input

@@ -4,6 +4,26 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.13.4] — 2026-12-31
+
+### Fixes
+- **Watch clean now plays the picture with sound when a site separates audio and video.** Some HLS
+  master playlists declare alternate audio/subtitle playlists with `#EXT-X-MEDIA`. DAVE now resolves
+  those URIs and hides their child playlists behind the master. Previously the audio-only playlist
+  appeared as its own HLS card; choosing Watch clean on it played sound with no picture.
+- The master card remains the Watch clean source and plays the video with its audio. Wide, square and
+  vertical video layout, the player shortcuts and the active-card highlight are unchanged.
+- Updated the in-app guide, README and developer documentation.
+
+### Tests
+- Added a hidden-window `--audio-group-test` check. It serves a local HLS master with an
+  `#EXT-X-MEDIA` audio group and verifies that the audio card is hidden under the master. It shows no
+  window, so it can run without interrupting the desktop.
+- Added audit coverage `sniff.hls-audio-group`. The full windowed audit was not run for this patch to
+  avoid interrupting the desktop; the previous release passed 133/133.
+
+---
+
 ## [5.13.3] — 2026-12-30
 
 ### Fixes
