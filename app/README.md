@@ -113,11 +113,15 @@ npm ci
 ./node_modules/electron/dist/electron --no-sandbox . --audit
 ./node_modules/electron/dist/electron --no-sandbox . --ui-test
 ./node_modules/electron/dist/electron --no-sandbox . --audio-group-test
+./node_modules/electron/dist/electron --no-sandbox . --fullscreen-policy-test
 ```
 
 `--audio-group-test` is a hidden-window sniff test: it loads a local HLS master with a separate audio
 group and verifies that the audio-only playlist is folded under the master. It never shows a window,
 so it can run without interrupting the desktop.
+
+`--fullscreen-policy-test` checks the fullscreen permission decisions without creating a window:
+website tabs and the clean player are allowed, while DAVE's own UI window is denied.
 
 `--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, pop-up
 blocking, playback guard rules, the clean-watch label/controls, the active clean-player card and its return
@@ -286,6 +290,11 @@ Tab switching cancels a pending fresh-link refresh, exits fullscreen video, move
 new page and updates the UI. Closing the active tab activates the tab to its right or left. Closing the
 last tab saves an empty session and asks the main window to close. Tab shortcuts are intercepted in
 `before-input-event` for the main window and for guests, so they work while a site page has focus.
+
+The browsing session grants `fullscreen` to tab webviews and to the clean player, while camera,
+microphone, geolocation and other permission requests remain denied. Website players can therefore use
+their own fullscreen buttons. A guest `enter-html-full-screen` event switches the outer window to full
+screen and hides the top bar, tabs and sidebar; leaving fullscreen restores them.
 
 The audit's tab checks use a local two-page server and verify opening, switching, session saving,
 closing, the `open` tab command and session sanitization. The UI test exercises Ctrl+T, Ctrl+W,

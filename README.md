@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.13.4-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.13.5-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -131,7 +131,8 @@ Pinned runtime components (latest stable at release time):
 
 ## Usage
 
-1. Browse to a page with media and play it for a moment.
+1. Browse to a page with media and play it for a moment. Website videos can also use their own
+   fullscreen button; DAVE fits the video to the window and **Esc** returns.
 2. Use **Watch clean** on the video card (or in the ready notice) to watch in the clean player. Nothing
    is downloaded. While the video is open, that card's button turns green and reads **On clean player**;
    return to the source page to see **Watch clean** again. If a signed link has expired, press **Retry**

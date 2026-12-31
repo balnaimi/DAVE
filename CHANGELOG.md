@@ -4,6 +4,25 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.13.5] — 2026-12-31
+
+### Fixes
+- **Website video fullscreen now works.** The browser session previously granted fullscreen only to
+  DAVE's own clean player, so a site's fullscreen button or native video fullscreen control did
+  nothing. Fullscreen is now permitted for website tabs as well, including players inside embedded
+  frames. DAVE hides its toolbar, tab strip and sidebar while the site video is fullscreen; leaving
+  fullscreen restores them.
+- The clean player's fullscreen still works. Camera, microphone, geolocation and other permission
+  requests remain denied.
+- Updated the in-app quick-start guide, README and developer guide.
+
+### Tests
+- Added a hidden `--fullscreen-policy-test` check that validates the fullscreen allow/deny policy
+  without creating a window. It passes on the source tree and on the installed 5.13.5 build. The
+  windowed full audit was not run for this patch to avoid interrupting the desktop.
+
+---
+
 ## [5.13.4] — 2026-12-31
 
 ### Fixes

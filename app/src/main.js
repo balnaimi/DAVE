@@ -2131,7 +2131,20 @@ function schedulePageExtraction(guest) {
   pageExtraction.timers.set(key, setTimeout(tick, PAGE_EXTRACT_DELAY));
 }
 
-/** Fullscreen is granted only to DAVE's own clean player page, not to arbitrary sites. */
+/** Resolves whether a fullscreen request may be granted. */
+function isFullscreenAllowed(requestingUrl, webContentsType = '') {
+  // Tabs are regular websites in a webview; fullscreen is a normal browser
+  // feature there (for example a site's own video control). DAVE's main UI is
+  // a window page and is not granted fullscreen.
+  if (webContentsType === 'webview') return true;
+  if (isCleanPlayerPage(requestingUrl)) return true;
+  try {
+    const protocol = new URL(String(requestingUrl || '')).protocol;
+    return protocol === 'http:' || protocol === 'https:';
+  } catch { return false; }
+}
+
+/** True only for DAVE's own clean player file page. */
 function isCleanPlayerPage(url) {
   try {
     const u = new URL(url);
@@ -2146,7 +2159,8 @@ function attachSniffer() {
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     if (permission === 'fullscreen') {
       const requestingUrl = (details && details.requestingUrl) || (wc && wc.getURL()) || '';
-      callback(isCleanPlayerPage(requestingUrl));
+      const type = wc && typeof wc.getType === 'function' ? wc.getType() : '';
+      callback(isFullscreenAllowed(requestingUrl, type));
       return;
     }
     callback(false);
@@ -3765,6 +3779,26 @@ async function runAudioGroupTest() {
     try { if (server) server.close(); } catch { /* ignore */ }
     app.exit(1);
   }
+}
+
+/** Hidden policy check for fullscreen permissions; creates no windows. */
+function runFullscreenPolicyTest() {
+  const player = `file://${path.join(UI_DIR, 'player.html')}`;
+  const index = `file://${path.join(UI_DIR, 'index.html')}`;
+  const cases = [
+    { name: 'site-https-webview', url: 'https://example.com/watch', type: 'webview', expected: true },
+    { name: 'site-http-webview', url: 'http://example.com/watch', type: 'webview', expected: true },
+    { name: 'site-https-window', url: 'https://example.com/watch', type: 'window', expected: true },
+    { name: 'clean-player-window', url: player, type: 'window', expected: true },
+    { name: 'clean-player-webview', url: player, type: 'webview', expected: true },
+    { name: 'app-ui-window', url: index, type: 'window', expected: false },
+    { name: 'other-file-window', url: 'file:///tmp/other.html', type: 'window', expected: false },
+    { name: 'blob-webview', url: 'blob:https://example.com/frame', type: 'webview', expected: true },
+    { name: 'empty-window', url: '', type: 'window', expected: false },
+  ].map((entry) => ({ ...entry, allowed: isFullscreenAllowed(entry.url, entry.type) }));
+  const ok = cases.every((entry) => entry.expected === entry.allowed);
+  console.log('FULLSCREEN_POLICY_RESULT:' + JSON.stringify({ ok, cases }));
+  app.exit(ok ? 0 : 1);
 }
 
 async function runScreenshot(outPath) {
@@ -7436,6 +7470,7 @@ if (!singleLock) {
     const args = process.argv.slice(1);
     if (args.includes('--selftest')) return runSelfTest();
     if (args.includes('--audio-group-test')) return runAudioGroupTest();
+    if (args.includes('--fullscreen-policy-test')) return runFullscreenPolicyTest();
     if (args.includes('--smoke')) return runSmoke();
     if (args.includes('--ui-test')) return runUiTest();
     if (args.includes('--proxy-debug')) return runProxyDebug();
