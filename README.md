@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.13.5-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.14.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -64,7 +64,7 @@ account, no telemetry, and no cloud service.
 | **Performance** | Hardware video decoding is on by default; Settings → Performance can turn GPU acceleration off after a restart and shows the decoder status. |
 | **Downloads** | Merges audio and video, supports pause/resume, persists unfinished jobs across restarts, retries network failures, and saves sequential file names. |
 | **Updates** | Checks GitHub for a newer release at startup, offers a verified AppImage download, and can be turned off in Settings. |
-| **Recorder** | Captures audio that a page plays in real time, including streams decrypted by the page. |
+| **Recorder** | Captures audio that a page plays in real time, including streams decrypted by the page. Recording stops automatically after playback ends, with an optional silence timeout. |
 | **Formats** | Save recordings as WebM/Opus, MP3 (320 kbps), M4A (AAC 256 kbps), or WAV. |
 | **Track splitting** | Optional approximate split when a playlist moves to the next item. |
 | **Ad blocking** | Bundled filter lists plus a playback guard for pop-ups and off-site redirects. Media and verification challenges are never blocked. |
@@ -143,7 +143,9 @@ Pinned runtime components (latest stable at release time):
    no direct link, a **VIDEO** card with the extracted qualities appears automatically. Use **Pause**
    and **Resume** in the Downloads list; unfinished downloads return after a restart.
 5. To save protected/encrypted audio, play the track and use **Record**; use **Split** to store separate
-   tracks, and choose **Format** (MP3 for players that require it).
+   tracks, and choose **Format** (MP3 for players that require it). Recording stops automatically 10
+   seconds after playback stops; if another track starts within that time, recording continues. Settings
+   can turn this off and can optionally stop after silence.
 6. Press **Ctrl+H** or the clock button to open browsing history, search for a page, and click to return
    to it.
 7. Sites that hide content behind an anti-ad-blocker notice are handled automatically. DAVE removes the

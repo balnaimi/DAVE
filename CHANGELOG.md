@@ -4,6 +4,33 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.14.0] — 2026-12-31
+
+### Features
+- **Automatic recording stop.** By default, recording now stops 10 seconds after the page's audio or
+  video stops playing (pauses or finishes). If playback starts again within those 10 seconds, recording
+  continues. This prevents a recording from running indefinitely after a playlist ends.
+- Settings now has **Stop recording 10 seconds after playback stops** (on by default) and an optional
+  **Also stop recording after silence** control with Off, 10, 30 or 60 seconds. The silence option uses
+  the captured audio level and can also stop when a player still looks open; because quiet sections of
+  a recording can trigger it, it is off by default.
+- A notice names the reason when the recording ends automatically: **Playback ended — recording stopped
+  automatically** or **Silence detected — recording stopped automatically**. The saved file then follows
+  the normal conversion and Downloads path.
+- The recording capture hook now mixes captured media through an analyser and exposes active-media and
+  silence status to the renderer. The recorder's timer was reduced to one second so the stop is prompt.
+- Updated the in-app guide, settings UI, README, website, developer guide and Arabic text.
+
+### Tests
+- Added a hidden end-to-end `--record-stop-test`. In a non-visible window it records local silent audio,
+  verifies the default automatic stop after playback ends, changes the settings through the UI and
+  verifies the optional 10-second silence stop. Both recordings were saved and both notices appeared.
+- Added no new windowed tests; the standard windowed audit was not run for this release, to avoid
+  opening test windows on the desktop.
+- The installed 5.14.0 build passes the hidden recording, HLS audio-group and fullscreen-policy checks.
+
+---
+
 ## [5.13.5] — 2026-12-31
 
 ### Fixes

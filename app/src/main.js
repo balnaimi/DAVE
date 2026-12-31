@@ -142,7 +142,9 @@ let settings = {
   outputDir: '', quality: 'best', autoSniff: true, adblock: true, lang: 'en',
   autoCleanPlayer: false, autoCleanExcluded: [], blockedHosts: [], updateCheck: true,
   playbackRate: 1, recordHistory: true, historyRetentionDays: 0, hardwareAcceleration: true,
+  recordAutoStop: true, recordSilenceStop: 0,
 };
+const RECORD_SILENCE_OPTIONS = [0, 10, 30, 60];
 
 // Popups, off-site navigations and redirects are blocked while a page has video.
 // These fields keep the state for that guard and for the unified protection count.
@@ -284,6 +286,9 @@ function loadSettings() {
   settings.playbackRate = PLAYBACK_RATES.includes(Number(settings.playbackRate))
     ? Number(settings.playbackRate) : 1;
   settings.recordHistory = settings.recordHistory !== false;
+  settings.recordAutoStop = settings.recordAutoStop !== false;
+  const recordSilenceStop = Number(settings.recordSilenceStop);
+  settings.recordSilenceStop = RECORD_SILENCE_OPTIONS.includes(recordSilenceStop) ? recordSilenceStop : 0;
   settings.historyRetentionDays = HISTORY_RETENTION_OPTIONS.includes(Number(settings.historyRetentionDays))
     ? Number(settings.historyRetentionDays) : 0;
   settings.hardwareAcceleration = settings.hardwareAcceleration !== false;
@@ -3189,7 +3194,7 @@ function attachEditing(contents) {
   });
 }
 
-function createWindow() {
+function createWindow(options = {}) {
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 880,
@@ -3221,7 +3226,9 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(UI_DIR, 'index.html'));
 
-  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.once('ready-to-show', () => {
+    if (!options.hidden) mainWindow.show();
+  });
 
   mainWindow.webContents.on('did-attach-webview', (_e, guest) => {
     const resetPageProtection = () => {
@@ -3623,6 +3630,10 @@ function registerIpc() {
       if (typeof patch.recordFormat === 'string' && RECORD_FORMATS.includes(patch.recordFormat)) {
         settings.recordFormat = patch.recordFormat;
       }
+      if (typeof patch.recordAutoStop === 'boolean') settings.recordAutoStop = patch.recordAutoStop;
+      if (RECORD_SILENCE_OPTIONS.includes(Number(patch.recordSilenceStop))) {
+        settings.recordSilenceStop = Number(patch.recordSilenceStop);
+      }
       if (typeof patch.updateCheck === 'boolean') settings.updateCheck = patch.updateCheck;
       if (typeof patch.recordHistory === 'boolean') {
         settings.recordHistory = patch.recordHistory;
@@ -3799,6 +3810,215 @@ function runFullscreenPolicyTest() {
   const ok = cases.every((entry) => entry.expected === entry.allowed);
   console.log('FULLSCREEN_POLICY_RESULT:' + JSON.stringify({ ok, cases }));
   app.exit(ok ? 0 : 1);
+}
+
+/** Hidden end-to-end check for recording auto-stop; the window never shows. */
+async function runRecordStopTest() {
+  attachSniffer();
+  const http = require('node:http');
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const outDir = fs.mkdtempSync(path.join(app.getPath('temp'), 'dave-recordtest-'));
+  settings.outputDir = outDir;
+  settings.lang = 'en';
+  settings.recordAutoStop = true;
+  settings.recordSilenceStop = 0;
+  let server = null;
+  let result = { ok: false };
+  const wav = (seconds) => {
+    const rate = 16000;
+    const count = Math.round(seconds * rate);
+    const buf = Buffer.alloc(44 + count * 2);
+    buf.write('RIFF', 0);
+    buf.writeUInt32LE(36 + count * 2, 4);
+    buf.write('WAVE', 8);
+    buf.write('fmt ', 12);
+    buf.writeUInt32LE(16, 16);
+    buf.writeUInt16LE(1, 20);
+    buf.writeUInt16LE(1, 22);
+    buf.writeUInt32LE(rate, 24);
+    buf.writeUInt32LE(rate * 2, 28);
+    buf.writeUInt16LE(2, 32);
+    buf.writeUInt16LE(16, 34);
+    buf.write('data', 36);
+    buf.writeUInt32LE(count * 2, 40);
+    return buf;
+  };
+  try {
+    const shortAudio = wav(2);
+    const longAudio = wav(14);
+    const serve = (req, res, data) => {
+      const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
+      let start = 0;
+      let end = data.length - 1;
+      let status = 200;
+      const headers = { 'content-type': 'audio/wav', 'accept-ranges': 'bytes' };
+      if (m) {
+        start = Number(m[1]);
+        end = m[2] ? Math.min(Number(m[2]), data.length - 1) : data.length - 1;
+        if (!Number.isFinite(start) || start < 0 || start > end) { res.writeHead(416); res.end(); return; }
+        status = 206;
+        headers['content-range'] = `bytes ${start}-${end}/${data.length}`;
+      }
+      headers['content-length'] = end - start + 1;
+      res.writeHead(status, headers);
+      if (req.method === 'HEAD') { res.end(); return; }
+      res.end(data.subarray(start, end + 1));
+    };
+    const port = await new Promise((resolve) => {
+      server = http.createServer((req, res) => {
+        const reqUrl = new URL(req.url, 'http://127.0.0.1');
+        if (reqUrl.pathname === '/short.wav') { serve(req, res, shortAudio); return; }
+        if (reqUrl.pathname === '/long.wav') { serve(req, res, longAudio); return; }
+        if (reqUrl.pathname === '/short.html' || reqUrl.pathname === '/long.html') {
+          const file = reqUrl.pathname === '/short.html' ? '/short.wav' : '/long.wav';
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+          res.end(`<!doctype html><meta charset="utf-8"><title>Record ${file.slice(1)}</title><audio id="a" src="${file}" preload="auto"></audio>`);
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+    });
+    const base = `http://127.0.0.1:${port}`;
+    createWindow({ hidden: true });
+    const main = mainWindow;
+    const wait = async (ms) => new Promise((r) => setTimeout(r, ms));
+    const rendererEval = (code, gesture = false) => main.webContents.executeJavaScript(code, gesture);
+    const waitUi = async (code, timeout = 20000) => {
+      const start = Date.now();
+      while (Date.now() - start < timeout) {
+        try { if (await rendererEval(code)) return true; } catch { /* ignore */ }
+        await wait(250);
+      }
+      return false;
+    };
+    const viewReady = await waitUi('Boolean(document.getElementById("view"))');
+    if (!viewReady) throw new Error('UI did not create a view');
+    const guestFor = (url) => webContents.getAllWebContents().find((w) => {
+      if (w.getType() !== 'webview') return false;
+      try { return w.getURL().startsWith(url); } catch { return false; }
+    });
+    const go = async (pageUrl) => {
+      await rendererEval('document.getElementById("view").loadURL(' + JSON.stringify(pageUrl) + '); true', true);
+      let guest = null;
+      for (let i = 0; i < 80 && !guest; i += 1) {
+        await wait(250);
+        guest = guestFor(pageUrl);
+      }
+      if (!guest) throw new Error('Guest did not load');
+      let audioReady = false;
+      for (let i = 0; i < 80 && !audioReady; i += 1) {
+        try {
+          audioReady = await guest.executeJavaScript(
+            'Boolean(document.getElementById("a") && document.getElementById("a").readyState >= 2)'
+          );
+        } catch { /* ignore */ }
+        if (!audioReady) await wait(200);
+      }
+      if (!audioReady) throw new Error('Audio did not load');
+      return guest;
+    };
+    const startRecording = async (guest) => {
+      await rendererEval('document.getElementById("btn-record").click(); true', true);
+      for (let i = 0; i < 40; i += 1) {
+        await wait(250);
+        try {
+          if (await guest.executeJavaScript(
+            'Boolean(window.__bvRec && window.__bvRec.rec && window.__bvRec.rec.state === "recording")'
+          )) return true;
+        } catch { /* ignore */ }
+      }
+      return false;
+    };
+    const play = async (guest) => guest.executeJavaScript(`(async () => {
+      const a = document.getElementById('a');
+      a.volume = 0;
+      a.currentTime = 0;
+      try { await a.play(); return 'playing'; } catch (e) { return String(e); }
+    })()`, true);
+    const readState = async () => JSON.parse(await rendererEval(`JSON.stringify({
+      recording: document.getElementById('btn-record').classList.contains('recording'),
+      label: document.getElementById('btn-record').querySelector('b').getAttribute('data-i18n'),
+      toasts: [...document.querySelectorAll('.toast')].map((el) => el.textContent || ''),
+    })`));
+    const waitStopped = async (expected, timeout = 18000) => {
+      const started = Date.now();
+      let last = null;
+      while (Date.now() - started < timeout) {
+        await wait(250);
+        try { last = await readState(); } catch { continue; }
+        if (!last.recording) {
+          await wait(350);
+          let after = last;
+          try { after = await readState(); } catch { /* ignore */ }
+          return {
+            stopped: true,
+            elapsedMs: Date.now() - started,
+            toast: after.toasts.some((text) => text.includes(expected)),
+            toasts: after.toasts,
+            label: after.label,
+          };
+        }
+      }
+      return { stopped: false, elapsedMs: Date.now() - started, last };
+    };
+    const smartGuest = await go(`${base}/short.html`);
+    const smartStarted = await startRecording(smartGuest);
+    const smartPlay = smartStarted ? await play(smartGuest) : 'not started';
+    const smartStop = smartStarted
+      ? await waitStopped(LOCALES.en['record.autoEnded'])
+      : { stopped: false, error: 'Recording did not start' };
+    result.smart = { started: smartStarted, play: smartPlay, ...smartStop };
+    await wait(1200);
+
+    await rendererEval('document.getElementById("btn-settings").click(); true', true);
+    await waitUi('!document.getElementById("settings-modal").classList.contains("hidden")', 5000);
+    const defaults = JSON.parse(await rendererEval(`JSON.stringify({
+      autoStop: document.getElementById('record-auto-stop').checked,
+      silence: document.getElementById('record-silence-stop').value,
+    })`));
+    await rendererEval(`(() => {
+      const auto = document.getElementById('record-auto-stop');
+      auto.checked = false;
+      auto.dispatchEvent(new Event('change', { bubbles: true }));
+      const silence = document.getElementById('record-silence-stop');
+      silence.value = '10';
+      silence.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`, true);
+    await wait(600);
+    const saved = JSON.parse(await rendererEval(
+      'window.blobVideo.getSettings().then((s) => JSON.stringify({ autoStop: s.recordAutoStop, silence: s.recordSilenceStop }))'
+    ));
+    await rendererEval('document.getElementById("settings-done").click(); true', true);
+    await wait(400);
+    result.defaults = defaults;
+    result.saved = saved;
+
+    const silenceGuest = await go(`${base}/long.html`);
+    const silenceStarted = await startRecording(silenceGuest);
+    const silencePlay = silenceStarted ? await play(silenceGuest) : 'not started';
+    const silenceStop = silenceStarted
+      ? await waitStopped(LOCALES.en['record.autoSilence'], 18000)
+      : { stopped: false, error: 'Recording did not start' };
+    result.silence = { started: silenceStarted, play: silencePlay, ...silenceStop };
+    result.ok = smartStarted && smartStop.stopped === true && smartStop.toast === true
+      && defaults.autoStop === true && defaults.silence === '0'
+      && saved.autoStop === false && saved.silence === 10
+      && silenceStarted && silenceStop.stopped === true && silenceStop.toast === true;
+    await wait(1500);
+    console.log('RECORD_STOP_TEST_RESULT:' + JSON.stringify(result));
+    try { if (server && server.closeAllConnections) server.closeAllConnections(); } catch { /* ignore */ }
+    try { if (server) server.close(); } catch { /* ignore */ }
+    app.exit(result.ok ? 0 : 1);
+  } catch (e) {
+    result.error = String((e && e.stack) || e);
+    try { if (server && server.closeAllConnections) server.closeAllConnections(); } catch { /* ignore */ }
+    try { if (server) server.close(); } catch { /* ignore */ }
+    console.log('RECORD_STOP_TEST_RESULT:' + JSON.stringify(result));
+    app.exit(1);
+  }
 }
 
 async function runScreenshot(outPath) {
@@ -7471,6 +7691,7 @@ if (!singleLock) {
     if (args.includes('--selftest')) return runSelfTest();
     if (args.includes('--audio-group-test')) return runAudioGroupTest();
     if (args.includes('--fullscreen-policy-test')) return runFullscreenPolicyTest();
+    if (args.includes('--record-stop-test')) return runRecordStopTest();
     if (args.includes('--smoke')) return runSmoke();
     if (args.includes('--ui-test')) return runUiTest();
     if (args.includes('--proxy-debug')) return runProxyDebug();

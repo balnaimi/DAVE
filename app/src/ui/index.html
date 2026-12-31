@@ -205,6 +205,25 @@
             <p class="field-hint" data-i18n="settings.formatHint">Recordings and split parts are converted to this format on save.</p>
           </label>
 
+          <label class="field switch-field">
+            <span data-i18n="settings.recordAutoStop">Stop recording 10 seconds after playback stops</span>
+            <input id="record-auto-stop" type="checkbox" />
+          </label>
+          <p class="field-hint" data-i18n="settings.recordAutoStopHint">When the page's audio or video pauses or finishes, recording stops after 10 seconds. If playback starts again within 10 seconds, recording continues.</p>
+
+          <label class="field">
+            <span data-i18n="settings.recordSilenceStop">Also stop recording after silence</span>
+            <div class="row">
+              <select id="record-silence-stop" class="dark-select">
+                <option value="0" data-i18n="settings.recordSilenceOff">Off</option>
+                <option value="10" data-i18n="settings.recordSilence10">After 10 seconds</option>
+                <option value="30" data-i18n="settings.recordSilence30">After 30 seconds</option>
+                <option value="60" data-i18n="settings.recordSilence60">After 60 seconds</option>
+              </select>
+            </div>
+            <p class="field-hint" data-i18n="settings.recordSilenceHint">Also stops if no sound is detected for this long, even when the player still looks open. Quiet sections of a recording can trigger this.</p>
+          </label>
+
           <label class="field">
             <span data-i18n="settings.language">Language</span>
             <div class="row">
@@ -447,6 +466,7 @@
               <li data-i18n="guide.save5">Some DRM-protected videos cannot be opened in the clean player or downloaded. Try the site's own player, or use Record for audio.</li>
               <li data-i18n="guide.save6">Pause a download and resume it later, even after closing DAVE. Network failures are retried automatically; use Retry if a download still fails. Cancel deletes the partial file.</li>
               <li data-i18n="guide.save7">Recording continues while you switch tabs. Closing the tab that is recording stops that recording.</li>
+              <li data-i18n="guide.save8">Recording stops automatically 10 seconds after playback stops; if a new track starts sooner, recording continues. You can turn this off in Settings and optionally stop after silence.</li>
             </ul>
           </section>
 

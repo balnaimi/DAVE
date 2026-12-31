@@ -62,6 +62,8 @@ const btnSplit = $('btn-split-toggle');
 const btnLanguage = $('btn-language');
 const formatSelect = $('record-format');
 const formatSettings = $('record-format-settings');
+const autoStopRec = $('record-auto-stop');
+const silenceStopSelect = $('record-silence-stop');
 const bookmarksBar = $('bookmarks-bar');
 const bookmarksList = $('bookmarks-list');
 const adblockCount = $('adblock-count');
@@ -2482,6 +2484,8 @@ let recWatch = null;
 let recStartedAt = 0;
 let recTargetTab = null;
 let recTargetView = null;
+let recIdleSince = 0;
+let recWatchBusy = false;
 
 const REC_START = `(() => {
   if (window.__bvRec && window.__bvRec.rec && window.__bvRec.rec.state !== 'inactive') return 'busy';
@@ -2490,11 +2494,18 @@ const REC_START = `(() => {
 
   const ac = new AC();
   const dest = ac.createMediaStreamDestination();
+  const analyser = ac.createAnalyser();
+  analyser.fftSize = 1024;
+  analyser.smoothingTimeConstant = 0.2;
+  analyser.connect(dest);
+  const audioSamples = new Float32Array(analyser.fftSize);
   const attached = new Map(); // el -> { key, node, track, stream }
   const boundaries = [];      // track switch times (seconds from recording start)
   let activeKey = null;
   let started = false;
   let startedAt = 0;
+  let hasPlayed = false;
+  let lastAudibleAt = performance.now();
 
   window.__bvLastSegments = null;
 
@@ -2558,8 +2569,10 @@ const REC_START = `(() => {
       const track = stream.getAudioTracks()[0];
       if (!track) return;
       const node = ac.createMediaStreamSource(stream);
-      node.connect(dest);
+      node.connect(analyser);
       attached.set(el, { key, node, track, stream });
+      hasPlayed = true;
+      lastAudibleAt = performance.now();
       noteSwitch(key, el);
       try { console.log('[bv-rec] attach ' + el.tagName + ' ' + key.slice(0, 70)); } catch { /* ignore */ }
     } catch { /* ignore */ }
@@ -2577,7 +2590,18 @@ const REC_START = `(() => {
     return 'no-media';
   }
 
-  const poll = setInterval(scan, 400);
+  const measure = () => {
+    try {
+      analyser.getFloatTimeDomainData(audioSamples);
+      let peak = 0;
+      for (let i = 0; i < audioSamples.length; i += 1) {
+        const v = audioSamples[i] < 0 ? -audioSamples[i] : audioSamples[i];
+        if (v > peak) peak = v;
+      }
+      if (peak > 0.002) lastAudibleAt = performance.now();
+    } catch { /* ignore */ }
+  };
+  const poll = setInterval(() => { scan(); measure(); }, 400);
   const onPlay = (e) => { try { attach(e.target); } catch { /* ignore */ } };
   document.addEventListener('play', onPlay, true);
   document.addEventListener('playing', onPlay, true);
@@ -2599,6 +2623,7 @@ const REC_START = `(() => {
     document.removeEventListener('play', onPlay, true);
     document.removeEventListener('playing', onPlay, true);
     document.removeEventListener('emptied', onEmptied, true);
+    try { analyser.disconnect(); } catch { /* ignore */ }
     try { ac.close(); } catch { /* ignore */ }
     window.__bvLastSegments = {
       boundaries: boundaries.slice(),
@@ -2618,7 +2643,23 @@ const REC_START = `(() => {
   startedAt = performance.now();
   started = true;
   try { ac.resume(); } catch { /* ignore */ }
-  window.__bvRec = { rec, ac, dest, attached, boundaries };
+  const status = () => {
+    measure();
+    scan();
+    let active = 0;
+    for (const [el, info] of attached) {
+      try {
+        if (info.track && info.track.readyState === 'live' && !el.paused && !el.ended) active += 1;
+      } catch { /* ignore */ }
+    }
+    return {
+      state: rec.state,
+      active,
+      hasPlayed,
+      silenceMs: hasPlayed ? Math.max(0, performance.now() - lastAudibleAt) : 0,
+    };
+  };
+  window.__bvRec = { rec, ac, dest, attached, boundaries, status };
   return 'recording:audio';
 })()`;
 
@@ -2633,11 +2674,23 @@ function stopRecordTimers() {
   clearInterval(recWatch);
   recTimer = null;
   recWatch = null;
+  recIdleSince = 0;
+  recWatchBusy = false;
 }
 
 function setRecordButton(on) {
   btnRecord.classList.toggle('recording', on);
   i18nText(btnRecord.querySelector('b'), on ? 'record.stop' : 'record.button');
+}
+
+async function autoStopRecording(reason) {
+  if (!recording) return;
+  const target = recTargetView;
+  recording = false;
+  stopRecordTimers();
+  setRecordButton(false);
+  try { if (target) await target.executeJavaScript(REC_STOP); } catch { /* ignore */ }
+  toast(t(reason === 'silence' ? 'record.autoSilence' : 'record.autoEnded'), 'ok', { duration: 6000 });
 }
 
 btnRecord.addEventListener('click', async () => {
@@ -2656,6 +2709,8 @@ btnRecord.addEventListener('click', async () => {
       recTargetView = targetView;
       recording = true;
       recStartedAt = Date.now();
+      recIdleSince = 0;
+      recWatchBusy = false;
       setRecordButton(true);
 
       recTimer = setInterval(() => {
@@ -2665,26 +2720,56 @@ btnRecord.addEventListener('click', async () => {
         btnRecord.querySelector('b').textContent = t('record.stopTime', { time: mm + ':' + ss });
       }, 1000);
 
-      // watch the real recorder state (in case it stops for any reason)
+      // Watch the recorder state and end the recording when playback finishes
+      // or (optionally) when the captured audio stays silent.
       recWatch = setInterval(async () => {
-        if (!recTargetTab || !recTargetView || !tabs.includes(recTargetTab)
-          || recTargetTab.view !== recTargetView) {
-          recording = false;
-          stopRecordTimers();
-          setRecordButton(false);
-          return;
-        }
+        if (!recording || recWatchBusy) return;
+        recWatchBusy = true;
         try {
-          const st = await recTargetView.executeJavaScript("window.__bvRec ? window.__bvRec.rec.state : 'none'");
-          if (st === 'inactive' || st === 'none') {
+          if (!recTargetTab || !recTargetView || !tabs.includes(recTargetTab)
+            || recTargetTab.view !== recTargetView) {
             recording = false;
             stopRecordTimers();
             setRecordButton(false);
+            return;
           }
-        } catch { /* ignore */ }
-      }, 2000);
+          let status = null;
+          try {
+            status = await recTargetView.executeJavaScript(
+              "window.__bvRec && typeof window.__bvRec.status === 'function' ? window.__bvRec.status() : { state: window.__bvRec ? window.__bvRec.rec.state : 'none' }"
+            );
+          } catch { return; }
+          if (!status || status.state === 'inactive' || status.state === 'none') {
+            recording = false;
+            stopRecordTimers();
+            setRecordButton(false);
+            return;
+          }
+          if (!status.hasPlayed) {
+            recIdleSince = 0;
+            return;
+          }
+          const active = Number(status.active) || 0;
+          if (active > 0) recIdleSince = 0;
+          else if (!recIdleSince) recIdleSince = Date.now();
+          const idleMs = recIdleSince ? Date.now() - recIdleSince : 0;
+          const autoStop = !currentSettings || currentSettings.recordAutoStop !== false;
+          const silenceSec = Math.max(0, Number(currentSettings && currentSettings.recordSilenceStop) || 0);
+          const silenceMs = Number(status.silenceMs) || 0;
+          if (autoStop && idleMs >= 10000) {
+            await autoStopRecording('ended');
+            return;
+          }
+          if (silenceSec > 0 && silenceMs >= silenceSec * 1000) {
+            await autoStopRecording('silence');
+          }
+        } finally {
+          recWatchBusy = false;
+        }
+      }, 1000);
 
-      toast(t('record.started'));
+      toast(t((!currentSettings || currentSettings.recordAutoStop !== false)
+        ? 'record.startedAuto' : 'record.started'));
     } else if (res === 'no-media') {
       toast(t('record.playFirst'), 'err');
     } else {
@@ -3029,6 +3114,8 @@ async function refreshSettings() {
   $('auto-sniff').checked = Boolean(currentSettings.autoSniff);
   $('adblock-toggle').checked = currentSettings.adblock !== false;
   $('split-rec').checked = currentSettings.splitRecordings === true;
+  if (autoStopRec) autoStopRec.checked = currentSettings.recordAutoStop !== false;
+  if (silenceStopSelect) silenceStopSelect.value = String(Number(currentSettings.recordSilenceStop) || 0);
   $('auto-clean').checked = currentSettings.autoCleanPlayer === true;
   renderAutoCleanUI();
   renderBlockedSitesUI();
@@ -3102,6 +3189,17 @@ $('split-rec').addEventListener('change', async (e) => {
   await api.setSettings({ splitRecordings: e.target.checked });
   splitEnabled = e.target.checked;
   renderSplitToggle();
+});
+
+if (autoStopRec) autoStopRec.addEventListener('change', async (e) => {
+  if (currentSettings) currentSettings.recordAutoStop = e.target.checked;
+  try { await api.setSettings({ recordAutoStop: e.target.checked }); } catch { /* ignore */ }
+});
+
+if (silenceStopSelect) silenceStopSelect.addEventListener('change', async (e) => {
+  const value = Number(e.target.value) || 0;
+  if (currentSettings) currentSettings.recordSilenceStop = value;
+  try { await api.setSettings({ recordSilenceStop: value }); } catch { /* ignore */ }
 });
 
 $('auto-clean').addEventListener('change', async (e) => {

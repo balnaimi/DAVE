@@ -61,6 +61,10 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
   - Sidecar `*.segments.json` stores boundaries.
   - The recording remembers its source tab: switching tabs keeps it running and Stop targets that tab.
     Closing the recording tab stops the recording with a notice.
+  - Automatic stop is renderer-driven. The page hook exposes the number of active captured media and
+    its silence duration. Recording ends 10 seconds after captured media stops playing
+    (`settings.recordAutoStop`, on by default) or after the optional `settings.recordSilenceStop`
+    timeout (0, 10, 30 or 60 seconds). A toast names the reason, then conversion proceeds normally.
 - Localisation: `require('./ui/locales.js')`; `t(key)` for context menus and dialogs, selected by `settings.lang`.
 - Tabs and session restore: the renderer creates one webview per loaded tab and
   sends its URLs, titles and active index to the main process, which validates
@@ -94,6 +98,9 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
   webview so its keyboard shortcuts work without clicking the video first.
 - Design tokens are CSS variables in `styles.css`; icons use `<svg class="ic"><use href="#i-..."/></svg>`.
 - RTL support uses logical CSS properties (`padding-inline`, `border-inline-end`, ...).
+- Recording runs in the page: `REC_START` mixes captured `<audio>`/`<video>` streams through an
+  `AnalyserNode` and exposes active/silence status; the renderer's watch timer ends the recording
+  automatically and reports the reason. Settings exposes the automatic-stop and silence controls.
 
 ## Build
 
@@ -114,6 +121,7 @@ npm ci
 ./node_modules/electron/dist/electron --no-sandbox . --ui-test
 ./node_modules/electron/dist/electron --no-sandbox . --audio-group-test
 ./node_modules/electron/dist/electron --no-sandbox . --fullscreen-policy-test
+./node_modules/electron/dist/electron --no-sandbox . --record-stop-test
 ```
 
 `--audio-group-test` is a hidden-window sniff test: it loads a local HLS master with a separate audio
@@ -122,6 +130,11 @@ so it can run without interrupting the desktop.
 
 `--fullscreen-policy-test` checks the fullscreen permission decisions without creating a window:
 website tabs and the clean player are allowed, while DAVE's own UI window is denied.
+
+`--record-stop-test` drives the real recorder in a hidden main window with silent local audio. It
+checks the default automatic stop after playback ends, changes the settings through the UI, and
+checks the optional silence stop. The window never shows, so it can run without interrupting the
+desktop.
 
 `--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, pop-up
 blocking, playback guard rules, the clean-watch label/controls, the active clean-player card and its return
