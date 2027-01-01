@@ -11,7 +11,7 @@ media you are authorized to access.
 
 [Website](https://balnaimi.github.io/DAVE/) · [Download](https://github.com/balnaimi/DAVE/releases/latest) · [Report an issue](https://github.com/balnaimi/DAVE/issues) · [Security](SECURITY.md)
 
-![Version](https://img.shields.io/badge/version-5.14.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
+![Version](https://img.shields.io/badge/version-5.15.0-4c8dff) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7a5cff) ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-34d399)
 
 </div>
 
@@ -39,7 +39,10 @@ anti-ad-blocker notices, bookmarks, browsing and
 download history with privacy controls, and a built-in user guide. Settings also show whether
 hardware video decoding is active and can turn GPU acceleration off when a driver misbehaves. On startup
 DAVE restores the active saved tab and checks GitHub for a newer release; the check can be turned off
-in Settings → Updates and sends no account or usage data. Your media, settings,
+in Settings → Updates and sends no account or usage data. When Tor is on, that startup check waits for
+the Tor connection. An optional **Tor connection** routes
+browsing, playback, downloads and update checks through a bundled Tor client; DAVE starts it
+automatically and shows its status. Your media, settings,
 cookies, bookmarks, browsing history, download state, watch positions, per-video preferences and the open-tab session stay on your computer: there is no
 account, no telemetry, and no cloud service.
 
@@ -70,6 +73,7 @@ account, no telemetry, and no cloud service.
 | **Ad blocking** | Bundled filter lists plus a playback guard for pop-ups and off-site redirects. Media and verification challenges are never blocked. |
 | **Anti-adblock bypass** | Sites that hide content behind an anti-ad-blocker notice are handled automatically: the notice is removed while ads and trackers stay blocked. |
 | **Privacy** | Everything is local: settings, bookmarks, cookies, history, download state, watch positions, per-video preferences and the open-tab session stay in your profile. |
+| **Tor connection** | Optional **Connect through Tor** mode routes browsing, playback, downloads and update checks through a bundled Tor client, shows connection status and keeps traffic blocked while the tunnel is unavailable. |
 | **Two languages** | English is the default. Switch to Arabic with one toolbar button; the in-app guide is bilingual. |
 | **User guide** | Built in English and Arabic, opened from the toolbar help button, the empty sidebar, or F1. |
 | **Desktop only** | Linux x86_64 (Electron). No mobile app, no web app, fixed desktop layout. |
@@ -105,7 +109,7 @@ Requirements: Linux x86_64, Node.js 22+, npm, git, and the usual AppImage build 
 git clone https://github.com/balnaimi/DAVE.git
 cd DAVE
 
-# 1. Fetch runtime dependencies (not stored in git): Widevine-enabled Electron, yt-dlp, ffmpeg, Widevine CDM
+# 1. Fetch runtime dependencies (not stored in git): Widevine-enabled Electron, yt-dlp, ffmpeg, Tor Expert Bundle, Widevine CDM
 ./scripts/fetch-electron.sh 45.5.0
 ./scripts/fetch-deps.sh
 
@@ -127,6 +131,7 @@ Pinned runtime components (latest stable at release time):
 | tldts-experimental | 7.4.19 |
 | yt-dlp | 2026.12.12 |
 | ffmpeg | 9.1 static (GPL build) |
+| Tor (official Expert Bundle) | 0.4.9.18 (bundle 16.0.4) |
 | Widevine CDM | 4.10.3112.0 |
 
 ## Usage
@@ -151,6 +156,12 @@ Pinned runtime components (latest stable at release time):
 7. Sites that hide content behind an anti-ad-blocker notice are handled automatically. DAVE removes the
    notice while ads and trackers stay blocked.
 8. Switch the interface language at any time with the **EN/AR** button in the toolbar.
+9. To use Tor, open **Settings → Tor connection** and turn on **Connect through Tor**. DAVE includes
+   Tor and starts it automatically; no extra installation is needed. While connected, browsing,
+   playback, downloads and update checks use Tor. The status is shown in Settings and by the Tor chip in
+   the toolbar. Turning Tor on or off pauses active downloads; resume them when Tor is ready. Reload
+   open pages after connecting. Tor hides your IP address but does not make you anonymous; some sites
+   block Tor, and links opened in another browser are outside DAVE.
 
 Use the tab strip to keep several pages open at once. Right-click a link and choose **Open link in new tab**
 to open it in another tab; you can also press **+** or **Ctrl+T**. Open tabs are restored when DAVE starts.
@@ -160,7 +171,24 @@ to open it in another tab; you can also press **+** or **Ctrl+T**. Open tabs are
 Open the built-in guide with the **?** button in the toolbar, the button in the empty sidebar, or **F1**.
 It covers quick start, clean viewing, continue watching, fresh links, tabs and session restore, playback options, protection,
 anti-ad-blocker notices, latest links, browsing history and its privacy settings, downloads,
-recording, bookmarks, hardware acceleration, player shortcuts and troubleshooting.
+recording, Tor connection, bookmarks, hardware acceleration, player shortcuts and troubleshooting.
+
+### Tor connection
+
+- **Settings → Tor connection → Connect through Tor** starts DAVE's bundled Tor client and switches
+  browsing, playback, downloads and update checks to it. While Tor is on, the browser, media proxy and
+  update sessions use a local SOCKS5 proxy, and yt-dlp downloads use a proxy that resolves names through
+  Tor. WebRTC's non-proxied UDP is disabled.
+- If Tor cannot connect, DAVE keeps browsing traffic blocked until you press **Retry** or turn Tor off.
+  At startup, restored tabs wait behind a small Tor connection screen instead of failing to load.
+- Switching Tor on or off pauses active downloads so they cannot keep using the previous route. Resume
+  them from the Downloads list when Tor is ready. Reload pages that were open before you turned Tor on.
+- Tor hides the IP address that sites see, but DAVE is not an anonymity-hardened browser: it does not
+  change browser fingerprints, isolate tabs or Tor circuits, or route links opened in another browser.
+  Some sites block Tor, and pages may load more slowly. Links you open in another browser use that
+  browser's connection.
+- While Tor is on, DAVE pauses automatic Widevine component updates. Protected playback uses the CDM
+  bundled with DAVE; component updates resume after Tor is turned off and DAVE is restarted.
 
 <p align="center">
   <img src="docs/assets/guide.png" width="900" alt="DAVE in-app user guide" />

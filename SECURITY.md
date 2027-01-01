@@ -25,3 +25,12 @@ remote code execution are especially welcome.
 
 Electron/Chromium, Widevine CDM, yt-dlp, ffmpeg, Shaka Player and filter lists are third-party
 components with their own security processes. See `THIRD_PARTY_NOTICES.md`.
+
+## Tor mode
+
+The optional Tor connection runs a bundled Tor client and routes DAVE's browser, media proxy, download
+and update traffic through it while enabled. WebRTC's non-proxied UDP is disabled and browsing traffic
+stays blocked if Tor is enabled but not connected. Tor mode is not an anonymity-hardened browser: it
+does not change the browser fingerprint, isolate tabs or Tor circuits, or proxy links opened in another
+application. Local history, cookies, downloads and other profile data are still stored as usual. While
+Tor is on, automatic Widevine component updates are paused.

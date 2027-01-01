@@ -50,8 +50,32 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
 - Ad blocking engine: `@ghostery/adblocker`; never blocks media URLs or verification infrastructure.
   Anti-ad-blocker overlays are removed in the renderer and scrolling is restored while the same engine
   keeps blocking ads and trackers. There is no site-allow path.
-- Widevine CDM is initialized through Electron's `components` API before the window opens; a copy of the
-  bundled CDM is installed as an offline fallback.
+- Widevine CDM is initialized through Electron's `components` API before the window opens when Tor is
+  off; a copy of the bundled CDM is installed as an offline fallback. With Tor on at launch,
+  `--disable-component-update` is added before Chromium starts and the component updater stays disabled
+  while Tor is on, so Widevine component traffic cannot bypass Tor. The bundled CDM is used instead.
+- Tor connection: optional `settings.torEnabled`. The official Tor Expert Bundle 16.0.4 (tor 0.4.9.18)
+  is fetched into `resources/bin/tor-bundle` by `scripts/fetch-deps.sh`; only the client, bundled
+  libraries, geoip files and license texts are shipped. The main process stores Tor state in
+  `app.getPath('userData')/tor`, passes an empty config to both `--defaults-torrc` and `-f` so no system
+  or user torrc is read, listens on a random loopback SOCKS port, enables `ClientOnly`, and passes
+  `__OwningControllerProcess` with DAVE's PID so Tor exits if DAVE disappears. Bootstrap progress is
+  parsed from Tor's log; a 120-second timeout and early exits become an error state. Tor failures stay
+  fail-closed.
+- Tor routing: the browser partition, the `bv-proxy` media session and `defaultSession` receive
+  `socks5://127.0.0.1:<port>` and `closeAllConnections`; update checks use `net.fetch` through
+  `defaultSession`; `baseArgs()` adds `--proxy socks5h://127.0.0.1:<port>` for every yt-dlp call. A
+  `torProxySwitching` guard cancels new page requests (the existing adblock `onBeforeRequest` hook is
+  reused for the browser partition) and short-circuits update fetches, playlist inspection and the media
+  proxy while the proxy changes. Every WebContents gets
+  `setWebRTCIPHandlingPolicy('disable_non_proxied_udp')` while Tor is on and `default` when it is off.
+  Enabling or disabling Tor pauses network-active download jobs because yt-dlp runs in separate
+  processes; the user resumes them when Tor is ready.
+- Tor startup and UI: with Tor enabled at launch, the proxy is installed before the window is created and
+  the auto update check is delayed until Tor connects. The renderer shows a Tor gate and does not restore
+  tabs until the connection is ready (or the user turns Tor off); the gate offers Retry and Turn off on
+  failure. The toolbar has a Tor status chip and Settings has the toggle, progress, status and Retry.
+  Successful reconnects offer a Reload pages action for tabs that were open before Tor was enabled.
 - Downloads: bundled `yt-dlp` + `ffmpeg`; sequential names (`video01.mp4`), temp folders, progress events.
   yt-dlp runs with the bundled Electron binary as its Node JS runtime (`ELECTRON_RUN_AS_NODE=1`), so no
   separate JS runtime is needed on the system.
@@ -101,6 +125,10 @@ License: GPL-3.0-or-later (see ../LICENSE). Maintainer contact: bghub@balnaimi.c
 - Recording runs in the page: `REC_START` mixes captured `<audio>`/`<video>` streams through an
   `AnalyserNode` and exposes active/silence status; the renderer's watch timer ends the recording
   automatically and reports the reason. Settings exposes the automatic-stop and silence controls.
+- Tor UI lives in the toolbar (`btn-tor`), the Settings → Tor connection section, and the full-window
+  gate outside `#app`. The gate makes the app inert until it resolves. Tor state arrives through the
+  `tor:status` event; the renderer uses a sequence number to ignore stale status replies and keeps the
+  settings checkbox, status text, progress bar, toolbar chip and gate in sync.
 
 ## Build
 
@@ -112,7 +140,8 @@ npm ci
 ```
 
 `fetch-electron.sh` replaces `node_modules/electron/dist` with the latest castLabs Widevine build.
-`fetch-deps.sh` fetches yt-dlp, ffmpeg (stable branch build), and Widevine CDM; these binaries are not committed.
+`fetch-deps.sh` fetches yt-dlp, ffmpeg (stable branch build), the Tor Expert Bundle (SHA-256 verified) and
+Widevine CDM; these binaries are not committed.
 
 ## Testing
 
@@ -122,6 +151,7 @@ npm ci
 ./node_modules/electron/dist/electron --no-sandbox . --audio-group-test
 ./node_modules/electron/dist/electron --no-sandbox . --fullscreen-policy-test
 ./node_modules/electron/dist/electron --no-sandbox . --record-stop-test
+./node_modules/electron/dist/electron --no-sandbox . --tor-test
 ```
 
 `--audio-group-test` is a hidden-window sniff test: it loads a local HLS master with a separate audio
@@ -135,6 +165,13 @@ website tabs and the clean player are allowed, while DAVE's own UI window is den
 checks the default automatic stop after playback ends, changes the settings through the UI, and
 checks the optional silence stop. The window never shows, so it can run without interrupting the
 desktop.
+
+`--tor-test` requires internet access and the bundled Tor files. It never shows a window: it drives
+the startup gate, checks that tabs wait for Tor, verifies that the browser, media and app sessions use
+the SOCKS proxy and reach a Tor exit (IsTor), checks yt-dlp arguments, WebRTC policies and remote DNS
+resolution through a local mock SOCKS server, and then exercises disabling and re-enabling Tor from the
+Settings UI. Its `TOR_TEST_RESULT` output includes pass/fail booleans for each check. Use a temporary
+`XDG_CONFIG_HOME` so it does not touch a real DAVE profile.
 
 `--audit` covers package/runtime, Widevine, sniffing, formats (including direct format URLs), downloads, ad blocking, pop-up
 blocking, playback guard rules, the clean-watch label/controls, the active clean-player card and its return
@@ -339,4 +376,6 @@ in the top bar and in Settings.
 - Shaka Player 5.4.0: Apache-2.0 (license copy in `src/ui/vendor/shaka-player.LICENSE.txt`).
   @ghostery/adblocker: MPL-2.0. tldts-experimental: MIT. EasyList/EasyPrivacy: their respective terms.
 - yt-dlp: Unlicense. ffmpeg: GPL build. Widevine CDM: proprietary Google terms.
+- Tor 0.4.9.18 (Tor Expert Bundle 16.0.4): GPL build, with bundled libevent and OpenSSL; fetched license
+  texts ship in `resources/bin/tor-bundle/docs`.
 - Application code: GPL-3.0-or-later. Full notices: ../THIRD_PARTY_NOTICES.md.

@@ -1,7 +1,7 @@
 {
   "name": "dave",
   "productName": "DAVE",
-  "version": "5.14.0",
+  "version": "5.15.0",
   "description": "DAVE — Download And View Easily · Download Audio Video Everywhere",
   "main": "src/main.js",
   "author": {
@@ -63,6 +63,7 @@
   "vendor": {
     "ffmpeg": "9.1-static (BtbN stable branch)",
     "yt-dlp": "2026.12.12",
+    "tor": "0.4.9.18 (Tor Expert Bundle 16.0.4)",
     "widevine-cdm": "4.10.3112.0",
     "shaka-player": "5.4.0"
   },

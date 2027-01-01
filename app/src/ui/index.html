@@ -66,6 +66,11 @@
       </form>
 
       <div class="actions">
+        <button id="btn-tor" class="chip tor hidden" type="button">
+          <svg class="ic"><use href="#i-shield"/></svg>
+          <b data-i18n="tor.chip">Tor</b>
+          <span class="tor-dot off" id="btn-tor-dot" aria-hidden="true"></span>
+        </button>
         <button id="btn-adblock" class="chip shield" type="button" data-i18n-title="adblock.button" data-i18n-aria="adblock.button"><svg class="ic"><use href="#i-shield"/></svg><b id="adblock-count">0</b></button>
         <button id="btn-record" class="chip record" type="button" data-i18n-title="record.title"><svg class="ic"><use href="#i-record"/></svg><b data-i18n="record.button">Record</b></button>
         <button id="btn-split-toggle" class="chip split" type="button" aria-pressed="false"><svg class="ic"><use href="#i-split"/></svg><b data-i18n="split.label">Split</b><span class="status-dot"></span></button>
@@ -266,6 +271,22 @@
           <p class="field-hint" data-i18n="settings.historyHint">Browsing history stays on this device and is never sent anywhere. Turning recording off keeps what is already saved; you can clear it from the history window.</p>
         </div>
 
+        <div class="modal-section" id="tor-section">
+          <span class="section-label" data-i18n="tor.section">Tor connection</span>
+          <label class="field switch-field">
+            <span data-i18n="tor.toggle">Connect through Tor</span>
+            <input id="tor-toggle" type="checkbox" />
+          </label>
+          <div class="tor-status-row" aria-live="polite">
+            <span id="tor-dot" class="tor-dot off" aria-hidden="true"></span>
+            <span id="tor-status-text" class="tor-status-text"></span>
+            <button id="tor-retry" class="btn hidden" type="button" data-i18n="tor.retry">Retry</button>
+          </div>
+          <div id="tor-progress" class="tor-progress hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="tor-progress-fill"></i></div>
+          <p class="field-hint" data-i18n="tor.hint">DAVE includes Tor and starts it automatically. While connected, browsing, playback, downloads and update checks use Tor. Turning Tor on or off pauses active downloads; resume them when Tor is ready.</p>
+          <p class="field-hint" data-i18n="tor.hint2">Tor hides your IP address but does not make you anonymous. Pages can be slower and some sites block Tor. Reload open pages after connecting.</p>
+        </div>
+
         <div class="modal-section">
           <span class="section-label" data-i18n="settings.maintenance">Maintenance</span>
           <div class="row buttons-row">
@@ -457,6 +478,16 @@
           </section>
 
           <section class="guide-section">
+            <h3 data-i18n="guide.torTitle">Tor connection</h3>
+            <ul class="guide-list">
+              <li data-i18n="guide.tor1">Turn on Settings → Tor connection → Connect through Tor. DAVE includes Tor and starts it automatically; no extra installation is needed.</li>
+              <li data-i18n="guide.tor2">While connected, DAVE's browsing, playback, downloads and update checks use Tor. Pages can be slower and some sites block Tor. Tor hides your IP address but does not make you anonymous; your history, cookies and downloads stay on this device as usual.</li>
+              <li data-i18n="guide.tor3">If Tor cannot connect, DAVE keeps browsing traffic blocked until you retry or turn Tor off. Switching Tor on or off pauses active downloads; resume them from the Downloads list when Tor is ready. Reload open pages after connecting.</li>
+              <li data-i18n="guide.tor4">This covers DAVE's own connections. Links you open in another browser are outside DAVE and use that browser's connection.</li>
+            </ul>
+          </section>
+
+          <section class="guide-section">
             <h3 data-i18n="guide.saveTitle">Download, record and bookmarks</h3>
             <ul class="guide-list">
               <li data-i18n="guide.save1">Use the quality menu on a card to choose a format, then press Download. Progress appears in the Downloads list at the bottom of the sidebar; past downloads are in Settings → Download history.</li>
@@ -537,6 +568,19 @@
     </div>
 
     <div id="toast-wrap"></div>
+  </div>
+
+  <div id="tor-gate" class="tor-gate hidden" role="dialog" aria-modal="true" aria-labelledby="tor-gate-title">
+    <div class="tor-gate-card">
+      <div class="tor-gate-icon" aria-hidden="true"><svg class="ic"><use href="#i-shield"/></svg></div>
+      <h2 id="tor-gate-title"></h2>
+      <p id="tor-gate-text" class="tor-gate-text"></p>
+      <div id="tor-gate-progress" class="tor-progress hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="tor-gate-progress-fill"></i></div>
+      <div class="tor-gate-actions">
+        <button id="tor-gate-retry" class="btn primary hidden" type="button" data-i18n="tor.retry">Retry</button>
+        <button id="tor-gate-off" class="btn" type="button" data-i18n="tor.turnOff">Turn off Tor</button>
+      </div>
+    </div>
   </div>
 
   <script src="locales.js"></script>

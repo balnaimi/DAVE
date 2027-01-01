@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>DAVE — Download And View Easily</title>
-  <meta name="description" content="DAVE is a desktop browser for personal use and learning, built to capture, play, and save media you are allowed to access." />
+  <meta name="description" content="DAVE is a desktop browser for personal use and learning, built to capture, play, and save media you are allowed to access, with an optional built-in Tor connection." />
   <meta name="theme-color" content="#070b12" />
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="styles.css" />
@@ -40,13 +40,13 @@
         <p class="eyebrow" data-i18n="hero.badge">Desktop browser for Linux</p>
         <h1>DAVE</h1>
         <p class="tagline" data-i18n="hero.tagline">Download And View Easily · Download Audio Video Everywhere</p>
-        <p class="lead" data-i18n="hero.desc">A fast, private browser for capturing, playing, and saving media you are allowed to access. Independent tabs return after a restart, alongside a clean player, downloads, recording and ad blocking — all on your computer.</p>
+        <p class="lead" data-i18n="hero.desc">A fast, private browser for capturing, playing, and saving media you are allowed to access. Independent tabs return after a restart, alongside a clean player, downloads, recording, ad blocking and an optional Tor connection — all on your computer.</p>
         <p class="use-notice" data-i18n="hero.use">For personal use and learning.</p>
         <div class="cta">
           <a class="primary" href="https://github.com/balnaimi/DAVE/releases/latest" data-i18n="hero.download">Download latest release</a>
           <a class="ghost" href="https://github.com/balnaimi/DAVE" data-i18n="hero.source">View source</a>
         </div>
-        <p class="meta" data-i18n="hero.meta">Version 5.14.0 · GPL-3.0-or-later · Linux x86_64 · Desktop only</p>
+        <p class="meta" data-i18n="hero.meta">Version 5.15.0 · GPL-3.0-or-later · Linux x86_64 · Desktop only</p>
         <p class="fine" data-i18n="hero.note">Free and open source. No account, no telemetry, everything local.</p>
       </div>
 
@@ -114,6 +114,11 @@
           <span class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.4-2.9 7.4-7 9-4.1-1.6-7-4.6-7-9V6z"/></svg></span>
           <h3 data-i18n="f.adblock.title">Ad blocking</h3>
           <p data-i18n="f.adblock.desc">Bundled filter lists plus a playback guard for pop-ups and off-site redirects. Anti-ad-blocker notices that hide content are removed automatically while ads and trackers stay blocked. Media requests and verification challenges are never blocked.</p>
+        </article>
+        <article class="card">
+          <span class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.4-2.9 7.4-7 9-4.1-1.6-7-4.6-7-9V6z"/><path d="M9 12h6"/><circle cx="12" cy="12" r="2"/></svg></span>
+          <h3 data-i18n="f.tor.title">Tor connection</h3>
+          <p data-i18n="f.tor.desc">Turn on Connect through Tor in Settings to send browsing, playback, downloads and update checks through a Tor client that DAVE includes and starts itself. The toolbar shows the connection state, active downloads pause while switching, and browsing traffic stays blocked if Tor cannot connect. Tor hides your IP address but is not full anonymity: sites may be slower or block Tor, and links opened in another browser use that browser's connection.</p>
         </article>
         <article class="card">
           <span class="ico"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span>

@@ -77,6 +77,10 @@ contextBridge.exposeInMainWorld('blobVideo', {
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
   chooseFolder: () => ipcRenderer.invoke('dialog:choose-folder'),
 
+  // Tor connection
+  torStatus: () => ipcRenderer.invoke('tor:status'),
+  retryTor: () => ipcRenderer.invoke('tor:retry'),
+
   // Updates
   getUpdateState: () => ipcRenderer.invoke('update:state'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
@@ -98,6 +102,7 @@ contextBridge.exposeInMainWorld('blobVideo', {
   onHistoryToggle: (cb) => on('history:toggle', cb),
   onGuestCrashed: (cb) => on('guest:crashed', cb),
   onUpdateState: (cb) => on('update:state', cb),
+  onTorStatus: (cb) => on('tor:status', cb),
   onPlayerRefresh: (cb) => on('player:refresh', cb),
   onTabCommand: (cb) => on('tabs:command', cb),
 });

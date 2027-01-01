@@ -4,6 +4,56 @@ All notable changes to DAVE. Versions follow [Semantic Versioning](https://semve
 `MAJOR.MINOR.PATCH` — major for breaking/structural changes, minor for features, patch for fixes.
 Entries from the previous UI/language era are summarized.
 
+## [5.15.0] — 2027-01-01
+
+### Features
+- **Optional Tor connection.** Settings now has a **Tor connection** section with **Connect through
+  Tor**. DAVE includes the official Tor Expert Bundle (Tor 0.4.9.18) and starts it automatically, so
+  there is nothing extra to install. At startup, DAVE shows a small connection screen and waits for Tor
+  before restoring tabs; the toolbar shows a Tor status chip, and Settings shows progress, errors and a
+  **Retry** button.
+- **What goes through Tor.** The browser partition, the clean player's media proxy session and the
+  default session used by update checks receive a local SOCKS5 proxy. yt-dlp downloads and format
+  lookups use a SOCKS5h proxy (remote name resolution), and WebRTC's non-proxied UDP is disabled on
+  every page. A request guard blocks new page requests while the proxy changes.
+- **Fail-closed behavior.** If Tor cannot connect or stops unexpectedly, DAVE keeps browser traffic
+  blocked (the session proxy points at a closed loopback port) until you retry or turn Tor off. Tor
+  failures do not fall back to the normal connection. A 120-second startup timeout reports an error.
+- **Safety while switching.** Turning Tor on or off pauses active yt-dlp download jobs so they cannot
+  keep their previous route. Resume them from the Downloads list when Tor is ready. On a runtime
+  reconnect, the toast offers **Reload pages** for pages that were already open.
+- **Update and component handling.** Automatic update checks wait until Tor connects. Automatic
+  Widevine component updates are disabled while Tor is on (and disabled at launch with
+  `--disable-component-update` when Tor starts enabled); protected playback uses the CDM bundled with
+  DAVE. Update checks and downloads themselves run through the Tor session.
+- **Tor UI and localization.** Added the toolbar chip, Settings toggle/status/progress/Retry, the
+  startup gate with Retry and Turn off Tor, and English/Arabic strings, including a new guide section
+  that explains what is routed, what pauses, and the limits of Tor mode.
+- **Build integration.** `scripts/fetch-deps.sh` now downloads the official Linux x86_64 Tor Expert
+  Bundle 16.0.4, verifies its pinned SHA-256 checksum, and places the client, libraries, geoip files and
+  license texts under `resources/bin/tor-bundle`. The build script requires those files; the AppImage
+  includes them.
+- Tor hides the IP address that sites see, but DAVE is not an anonymity-hardened browser. It does not
+  change browser fingerprints or isolate tabs/circuits, links opened in another browser are outside
+  DAVE, and some sites block Tor. These limits are stated in the guide, README and website.
+
+### Tests
+- Added a hidden end-to-end `--tor-test`. In a completely hidden window it checks the startup gate and
+  that tabs wait for Tor; verifies that the browser, media-proxy and app sessions use the Tor SOCKS
+  proxy and reach a Tor exit; checks WebRTC policy, yt-dlp proxy arguments and remote DNS resolution
+  through a local mock SOCKS server; then disables and re-enables Tor through the Settings UI. All
+  checks passed on the source tree.
+- The windowed audit was not run for this release to avoid opening test windows on the desktop. The
+  installed 5.15.0 build passes the hidden Tor test (all 35 checks), the recording test, the HLS
+  audio-group test and the fullscreen-policy test.
+
+### Notes
+- New build-time dependency: the Tor Expert Bundle (GPL build; license texts in
+  `resources/bin/tor-bundle/docs`). `THIRD_PARTY_NOTICES.md`, `SECURITY.md` and the developer guide
+  document Tor, its routing and its limits.
+
+---
+
 ## [5.14.0] — 2026-12-31
 
 ### Features

@@ -21,6 +21,8 @@ ok()    { printf '\033[1;32m✓ %s\033[0m\n' "$*"; }
 [ -x "$ELECTRON_DIST/electron" ] || {
   echo "✗ Electron not found. Run: npm install"; exit 1; }
 [ -x "$ROOT/resources/bin/yt-dlp" ] || { echo "✗ resources/bin/yt-dlp is missing"; exit 1; }
+[ -x "$ROOT/resources/bin/tor-bundle/tor/tor" ] || {
+  echo "✗ resources/bin/tor-bundle/tor/tor is missing — run scripts/fetch-deps.sh"; exit 1; }
 
 blue "▸ Cleaning"
 rm -rf "$APPDIR"

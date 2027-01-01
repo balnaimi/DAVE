@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const nodeNet = require('node:net');
 const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 let publicSuffix = null;
@@ -142,7 +143,7 @@ let settings = {
   outputDir: '', quality: 'best', autoSniff: true, adblock: true, lang: 'en',
   autoCleanPlayer: false, autoCleanExcluded: [], blockedHosts: [], updateCheck: true,
   playbackRate: 1, recordHistory: true, historyRetentionDays: 0, hardwareAcceleration: true,
-  recordAutoStop: true, recordSilenceStop: 0,
+  recordAutoStop: true, recordSilenceStop: 0, torEnabled: false,
 };
 const RECORD_SILENCE_OPTIONS = [0, 10, 30, 60];
 
@@ -289,6 +290,7 @@ function loadSettings() {
   settings.recordAutoStop = settings.recordAutoStop !== false;
   const recordSilenceStop = Number(settings.recordSilenceStop);
   settings.recordSilenceStop = RECORD_SILENCE_OPTIONS.includes(recordSilenceStop) ? recordSilenceStop : 0;
+  settings.torEnabled = settings.torEnabled === true;
   settings.historyRetentionDays = HISTORY_RETENTION_OPTIONS.includes(Number(settings.historyRetentionDays))
     ? Number(settings.historyRetentionDays) : 0;
   settings.hardwareAcceleration = settings.hardwareAcceleration !== false;
@@ -313,6 +315,435 @@ function saveSettings() {
     fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
     fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2));
   } catch { /* ignore */ }
+}
+
+/* ============================== Tor connection ============================== */
+
+const TOR_BUNDLE_DIR = path.join(BIN_DIR, 'tor-bundle');
+const TOR_BIN = path.join(TOR_BUNDLE_DIR, 'tor', 'tor');
+const TOR_BUNDLE_LIB_DIR = path.join(TOR_BUNDLE_DIR, 'tor');
+const TOR_BUNDLE_DATA_DIR = path.join(TOR_BUNDLE_DIR, 'data');
+const TOR_BOOT_TIMEOUT = 120000;
+// If the proxy cannot be applied, point Chromium at a closed loopback port
+// instead of leaving traffic on the normal connection.
+const TOR_FAIL_CLOSED = 'socks5://127.0.0.1:1';
+
+const torDataDir = () => path.join(app.getPath('userData'), 'tor');
+const torEmptyConf = () => path.join(app.getPath('userData'), 'tor-empty.conf');
+
+let torProc = null;
+let torPort = 0;
+let torBootTimer = null;
+let torProxySwitching = false;
+let torCommandQueue = Promise.resolve();
+let startupUpdateDone = false;
+let torSeq = 0;
+let torLogTail = [];
+let torState = { state: 'off', progress: 0, errorCode: '', errorDetail: '' };
+const torGuardedSessions = new WeakSet();
+
+/** Reads the Tor preference before Electron starts its network service. */
+function startupTorEnabled() {
+  try {
+    const early = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
+    return Boolean(early && early.torEnabled === true);
+  } catch { return false; }
+}
+
+function torViewState() {
+  return {
+    enabled: settings.torEnabled === true,
+    state: torState.state,
+    progress: Number(torState.progress) || 0,
+    errorCode: torState.errorCode || '',
+    errorDetail: torState.errorDetail || '',
+    seq: torSeq,
+  };
+}
+
+function pushTorState() {
+  torSeq += 1;
+  const state = torViewState();
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('tor:status', state);
+  } catch { /* ignore */ }
+  try { maybeStartStartupUpdateCheck(); } catch { /* ignore */ }
+}
+
+function torSetState(state, progress = 0) {
+  torState.state = state;
+  torState.progress = Number(progress) || 0;
+  if (state !== 'error') {
+    torState.errorCode = '';
+    torState.errorDetail = '';
+  }
+  pushTorState();
+}
+
+function torSetError(code, detail) {
+  torState.state = 'error';
+  torState.errorCode = String(code || 'failed');
+  torState.errorDetail = String(detail || '').slice(0, 500);
+  if (torBootTimer) {
+    clearTimeout(torBootTimer);
+    torBootTimer = null;
+  }
+  try { logPlayer(`TOR_ERROR ${torState.errorCode} ${torState.errorDetail}`); } catch { /* ignore */ }
+  pushTorState();
+}
+
+function torErrorDetail(fallback) {
+  for (let i = torLogTail.length - 1; i >= 0; i -= 1) {
+    if (/\[(?:warn|err|error)\]/i.test(torLogTail[i])) return String(torLogTail[i]).slice(0, 500);
+  }
+  const tail = torLogTail.slice(-2).join(' | ');
+  return String(tail || fallback || '').slice(0, 500);
+}
+
+function torLogLine(line) {
+  const text = String(line || '').trim();
+  if (!text) return;
+  torLogTail.push(text);
+  if (torLogTail.length > 30) torLogTail.shift();
+  const bootstrap = /Bootstrapped (\d+)%/.exec(text);
+  if (!bootstrap) return;
+  const progress = Math.max(0, Math.min(100, Number(bootstrap[1]) || 0));
+  if (progress >= 100) {
+    clearTimeout(torBootTimer);
+    torBootTimer = null;
+    torState.state = 'connected';
+    torState.progress = 100;
+    torState.errorCode = '';
+    torState.errorDetail = '';
+    try { logPlayer('TOR_CONNECTED'); } catch { /* ignore */ }
+    pushTorState();
+    return;
+  }
+  if (torState.state === 'error') return;
+  const changed = torState.state !== 'connecting' || torState.progress !== progress;
+  torState.state = 'connecting';
+  torState.progress = progress;
+  if (changed) pushTorState();
+}
+
+function torBinaryAvailable() {
+  try {
+    fs.accessSync(TOR_BIN, fs.constants.X_OK);
+    for (const name of ['libssl.so.3', 'libcrypto.so.3', 'libevent-2.1.so.7']) {
+      fs.accessSync(path.join(TOR_BUNDLE_LIB_DIR, name));
+    }
+    for (const name of ['geoip', 'geoip6']) {
+      fs.accessSync(path.join(TOR_BUNDLE_DATA_DIR, name));
+    }
+    return true;
+  } catch { return false; }
+}
+
+function torSessions() {
+  const list = [session.defaultSession, session.fromPartition(PARTITION)];
+  try { list.push(session.fromPartition('bv-proxy')); } catch { /* ignore */ }
+  return [...new Set(list)];
+}
+
+/**
+ * Cancels new web requests while the session proxy is being replaced. The
+ * browser partition uses the hook inside attachAdblock instead (Chromium only
+ * allows one onBeforeRequest listener per session).
+ */
+function installTorRequestGuard(ses) {
+  if (!ses || ses === session.fromPartition(PARTITION) || torGuardedSessions.has(ses)) return;
+  torGuardedSessions.add(ses);
+  try {
+    ses.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (_details, callback) => {
+      callback(torProxySwitching ? { cancel: true } : {});
+    });
+  } catch { /* ignore */ }
+}
+
+async function applyTorProxyRules(proxyRules) {
+  let ok = true;
+  const config = proxyRules ? { mode: 'fixed_servers', proxyRules } : { mode: 'direct' };
+  for (const ses of torSessions()) {
+    try {
+      if (ses !== session.fromPartition(PARTITION)) installTorRequestGuard(ses);
+      await ses.setProxy(config);
+      try { await ses.closeAllConnections(); } catch { /* ignore */ }
+    } catch { ok = false; }
+  }
+  return ok;
+}
+
+function syncTorComponents() {
+  try {
+    if (components) components.updatesEnabled = !settings.torEnabled;
+  } catch { /* component updater unavailable */ }
+}
+
+function torWebRtcPolicy() {
+  return settings.torEnabled ? 'disable_non_proxied_udp' : 'default';
+}
+
+function applyTorWebRtcPolicy() {
+  const policy = torWebRtcPolicy();
+  try {
+    for (const wc of webContents.getAllWebContents()) {
+      try { wc.setWebRTCIPHandlingPolicy(policy); } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+}
+
+/** Downloads use separate yt-dlp processes; stop their network before Tor changes. */
+function pauseTorDownloads() {
+  let paused = 0;
+  try {
+    for (const job of downloads.values()) {
+      if (!job || job.cancelled) continue;
+      if (!['starting', 'downloading', 'resuming', 'retrying'].includes(job.status)) continue;
+      if (job.pauseRequested) continue;
+      if (!job.proc && !job.launching && !job.retryTimer) continue;
+      try { if (pauseDownload(job.id)) paused += 1; } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+  return paused;
+}
+
+function enqueueTor(task) {
+  const next = torCommandQueue.then(task, task);
+  torCommandQueue = next.catch(() => {});
+  return next;
+}
+
+function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const server = nodeNet.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = address && typeof address === 'object' ? address.port : 0;
+      server.close(() => (port ? resolve(port) : reject(new Error('No free port'))));
+    });
+  });
+}
+
+function spawnTorProcess(port) {
+  let dataDir;
+  let conf;
+  try {
+    dataDir = torDataDir();
+    conf = torEmptyConf();
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    try { fs.chmodSync(dataDir, 0o700); } catch { /* ignore */ }
+    fs.writeFileSync(conf, '', { mode: 0o600 });
+  } catch (e) {
+    torSetError('data', String((e && e.message) || e));
+    return false;
+  }
+
+  torLogTail = [];
+  const args = [
+    '--defaults-torrc', conf,
+    '-f', conf,
+    '--SocksPort', `127.0.0.1:${port}`,
+    '--DataDirectory', dataDir,
+    '--GeoIPFile', path.join(TOR_BUNDLE_DATA_DIR, 'geoip'),
+    '--GeoIPv6File', path.join(TOR_BUNDLE_DATA_DIR, 'geoip6'),
+    '--Log', 'notice stdout',
+    '--ClientOnly', '1',
+    '--__OwningControllerProcess', String(process.pid),
+  ];
+  let proc;
+  try {
+    proc = spawn(TOR_BIN, args, {
+      cwd: TOR_BUNDLE_DIR,
+      env: {
+        ...process.env,
+        LD_LIBRARY_PATH: [TOR_BUNDLE_LIB_DIR, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':'),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (e) {
+    torSetError('spawn', String((e && e.message) || e));
+    return false;
+  }
+
+  torProc = proc;
+  torState.state = 'connecting';
+  torState.progress = 0;
+  torState.errorCode = '';
+  torState.errorDetail = '';
+  pushTorState();
+  torBootTimer = setTimeout(() => {
+    torBootTimer = null;
+    if (torProc !== proc) return;
+    torSetError('timeout', 'Tor did not finish connecting within 120 seconds.');
+  }, TOR_BOOT_TIMEOUT);
+
+  const makeConsumer = () => {
+    let pending = '';
+    return (chunk) => {
+      if (torProc !== proc) return;
+      pending += String(chunk);
+      const lines = pending.split(/\r?\n/);
+      pending = lines.pop() || '';
+      for (const line of lines) torLogLine(line);
+      if (pending.length > 4000) pending = pending.slice(-4000);
+    };
+  };
+  if (proc.stdout) proc.stdout.setEncoding('utf8');
+  if (proc.stderr) proc.stderr.setEncoding('utf8');
+  if (proc.stdout) proc.stdout.on('data', makeConsumer());
+  if (proc.stderr) proc.stderr.on('data', makeConsumer());
+  proc.on('error', (e) => {
+    if (torProc !== proc) return;
+    torProc = null;
+    torSetError('spawn', String((e && e.message) || e));
+  });
+  proc.on('exit', (code, signal) => {
+    if (torProc !== proc) return;
+    torProc = null;
+    const fallback = `Tor exited with code ${code == null ? '?' : code}${signal ? ` (${signal})` : ''}`;
+    torSetError('exit', torErrorDetail(fallback));
+  });
+  return true;
+}
+
+function stopTorProcess() {
+  return new Promise((resolve) => {
+    const proc = torProc;
+    torProc = null;
+    if (torBootTimer) {
+      clearTimeout(torBootTimer);
+      torBootTimer = null;
+    }
+    if (!proc) { resolve(); return; }
+    if (proc.exitCode !== null || proc.signalCode !== null) { resolve(); return; }
+    let finished = false;
+    let killTimer = null;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      if (killTimer) clearTimeout(killTimer);
+      resolve();
+    };
+    proc.once('exit', done);
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      done();
+      return;
+    }
+    killTimer = setTimeout(() => {
+      if (finished) return;
+      try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+      setTimeout(done, 300);
+    }, 3000);
+  });
+}
+
+async function startTorEngine() {
+  if (!settings.torEnabled) return;
+  torProxySwitching = true;
+  let keepBlocking = false;
+  try {
+    torSetState('starting');
+    await stopTorProcess();
+    torPort = 0;
+    if (!torBinaryAvailable()) {
+      const closed = await applyTorProxyRules(TOR_FAIL_CLOSED);
+      keepBlocking = !closed;
+      torSetError('missing', 'The bundled Tor program is missing or not executable.');
+      return;
+    }
+    let port = 0;
+    try {
+      port = await findFreePort();
+    } catch (e) {
+      const closed = await applyTorProxyRules(TOR_FAIL_CLOSED);
+      keepBlocking = !closed;
+      torSetError('port', String((e && e.message) || e));
+      return;
+    }
+    torPort = port;
+    if (!(await applyTorProxyRules(`socks5://127.0.0.1:${port}`))) {
+      torPort = 0;
+      const closed = await applyTorProxyRules(TOR_FAIL_CLOSED);
+      keepBlocking = !closed;
+      torSetError('proxy', 'Tor proxy settings could not be applied.');
+      return;
+    }
+    if (!spawnTorProcess(port)) {
+      const closed = await applyTorProxyRules(TOR_FAIL_CLOSED);
+      keepBlocking = !closed;
+      torPort = 0;
+    }
+  } catch (e) {
+    try {
+      const closed = await applyTorProxyRules(TOR_FAIL_CLOSED);
+      keepBlocking = !closed;
+    } catch {
+      keepBlocking = true;
+    }
+    torSetError('failed', String((e && e.message) || e));
+  } finally {
+    torProxySwitching = keepBlocking;
+  }
+}
+
+async function stopTorEngine() {
+  torProxySwitching = true;
+  try {
+    torState.state = 'stopping';
+    torState.progress = 0;
+    pushTorState();
+    await applyTorProxyRules('');
+    torProxySwitching = false;
+    await stopTorProcess();
+    torPort = 0;
+    torState.state = 'off';
+    torState.progress = 0;
+    torState.errorCode = '';
+    torState.errorDetail = '';
+    try { logPlayer('TOR_DISABLED'); } catch { /* ignore */ }
+    pushTorState();
+  } catch (e) {
+    torProxySwitching = false;
+    try { await stopTorProcess(); } catch { /* ignore */ }
+    torPort = 0;
+    torState.state = 'off';
+    torState.progress = 0;
+    torState.errorCode = '';
+    torState.errorDetail = '';
+    pushTorState();
+  }
+}
+
+function setTorEnabled(enabled) {
+  const want = enabled === true;
+  return enqueueTor(async () => {
+    if (settings.torEnabled === want) return torViewState();
+    settings.torEnabled = want;
+    saveSettings();
+    if (want) {
+      syncTorComponents();
+      applyTorWebRtcPolicy();
+      pauseTorDownloads();
+      await startTorEngine();
+    } else {
+      pauseTorDownloads();
+      await stopTorEngine();
+      applyTorWebRtcPolicy();
+      syncTorComponents();
+    }
+    return torViewState();
+  });
+}
+
+function retryTor() {
+  return enqueueTor(async () => {
+    if (!settings.torEnabled || torState.state === 'connected') return torViewState();
+    await startTorEngine();
+    return torViewState();
+  });
 }
 
 function readHistory() {
@@ -962,9 +1393,34 @@ function pushUpdateState() {
   }
 }
 
+function maybeStartStartupUpdateCheck() {
+  if (startupUpdateDone) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (settings.updateCheck === false) {
+    startupUpdateDone = true;
+    return;
+  }
+  // With Tor on, wait for the tunnel before contacting GitHub. The renderer
+  // also waits for this state before restoring tabs.
+  if (settings.torEnabled && torState.state !== 'connected') return;
+  startupUpdateDone = true;
+  setTimeout(() => {
+    if (settings.updateCheck === false) return;
+    if (settings.torEnabled && torState.state !== 'connected') return;
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    checkForUpdates().catch(() => {});
+  }, 2500);
+}
+
 function checkForUpdates(options = {}) {
   if (updateCheckPromise) return updateCheckPromise;
   if (['available', 'downloading', 'downloaded'].includes(updateState.status)) return Promise.resolve(updateViewState());
+  if (torProxySwitching) {
+    updateState.status = 'error';
+    updateState.error = 'Tor is switching connections';
+    pushUpdateState();
+    return Promise.resolve(updateViewState());
+  }
   updateState.status = 'checking';
   updateState.error = '';
   updateState.downloadError = '';
@@ -1021,6 +1477,11 @@ function downloadUpdate() {
   }
   const latest = updateState.latest;
   if (!latest || !latest.asset || !isNewerVersion(latest.version, app.getVersion())) {
+    return Promise.resolve(updateViewState());
+  }
+  if (torProxySwitching) {
+    updateState.downloadError = 'Tor is switching connections';
+    pushUpdateState();
     return Promise.resolve(updateViewState());
   }
 
@@ -1427,6 +1888,7 @@ function parseMediaUrls(text, baseUrl) {
 }
 
 async function fetchPlaylistText(url, referer) {
+  if (torProxySwitching) return '';
   const browsing = session.fromPartition(PARTITION);
   const ses = proxySession || browsing;
   let cookie = '';
@@ -1707,6 +2169,7 @@ function attachAdblock(ses) {
   try { ({ makeRequest } = require('@ghostery/adblocker')); } catch { /* unavailable */ }
 
   ses.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
+    if (torProxySwitching) return callback({ cancel: true });
     if (!makeRequest || !adblockState.enabled || !adblockState.engine) return callback({});
     // Not from a page (main-process/proxy request) → never block
     if (details.webContentsId == null) return callback({});
@@ -1764,6 +2227,7 @@ function protocolJson(value, status = 200) {
 function attachMediaProxy(ses) {
   proxySession = session.fromPartition('bv-proxy');
   proxySession.setUserAgent(CHROME_UA);
+  installTorRequestGuard(proxySession);
 
   ses.protocol.handle(MEDIA_SCHEME, async (request) => {
     let url;
@@ -1856,6 +2320,7 @@ function attachMediaProxy(ses) {
 
     const target = url.searchParams.get('u');
     if (!target) return new Response('missing url', { status: 400 });
+    if (torProxySwitching) return new Response('Tor is switching connections', { status: 503 });
 
     const referer = url.searchParams.get('r') || '';
 
@@ -2160,6 +2625,7 @@ function isCleanPlayerPage(url) {
 // Browser language is set in AppRun via LANGUAGE=ar:en (gives navigator.languages = ["ar","en"])
 function attachSniffer() {
   const ses = session.fromPartition(PARTITION);
+  installTorRequestGuard(session.defaultSession);
 
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     if (permission === 'fullscreen') {
@@ -2273,6 +2739,11 @@ function baseArgs() {
     '--extractor-args', 'youtube:player_client=web_embedded,web',
   ];
   if (FFMPEG_DIR) args.push('--ffmpeg-location', FFMPEG_DIR);
+  if (settings.torEnabled) {
+    // socks5h resolves hostnames at the Tor side, so no DNS request leaves the
+    // machine. Port 1 keeps yt-dlp fail-closed if no Tor port is ready yet.
+    args.push('--proxy', `socks5h://127.0.0.1:${torPort || 1}`);
+  }
   return args;
 }
 
@@ -3231,6 +3702,7 @@ function createWindow(options = {}) {
   });
 
   mainWindow.webContents.on('did-attach-webview', (_e, guest) => {
+    try { guest.setWebRTCIPHandlingPolicy(torWebRtcPolicy()); } catch { /* ignore */ }
     const resetPageProtection = () => {
       adblockState.blocked = 0;
       popupsBlocked = 0;
@@ -3608,7 +4080,8 @@ function registerIpc() {
     })(),
   }));
 
-  ipcMain.handle('settings:set', (_e, patch) => {
+  ipcMain.handle('settings:set', async (_e, patch) => {
+    let torWanted = null;
     if (patch && typeof patch === 'object') {
       if (typeof patch.outputDir === 'string' && patch.outputDir.trim()) settings.outputDir = patch.outputDir.trim();
       if (typeof patch.quality === 'string') settings.quality = patch.quality;
@@ -3644,6 +4117,7 @@ function registerIpc() {
       if (typeof patch.hardwareAcceleration === 'boolean') {
         settings.hardwareAcceleration = patch.hardwareAcceleration;
       }
+      if (typeof patch.torEnabled === 'boolean') torWanted = patch.torEnabled;
       if (patch.lang === 'ar' || patch.lang === 'en') settings.lang = patch.lang;
       saveSettings();
       if (Object.prototype.hasOwnProperty.call(patch, 'historyRetentionDays')) {
@@ -3651,8 +4125,12 @@ function registerIpc() {
       }
       try { fs.mkdirSync(settings.outputDir, { recursive: true }); } catch { /* ignore */ }
     }
+    if (torWanted !== null) await setTorEnabled(torWanted);
     return true;
   });
+
+  ipcMain.handle('tor:status', () => torViewState());
+  ipcMain.handle('tor:retry', () => retryTor());
 
   ipcMain.handle('dialog:choose-folder', async () => {
     const res = await dialog.showOpenDialog(mainWindow, {
@@ -4019,6 +4497,403 @@ async function runRecordStopTest() {
     console.log('RECORD_STOP_TEST_RESULT:' + JSON.stringify(result));
     app.exit(1);
   }
+}
+
+/** Hidden end-to-end check for the Tor connection; the window never shows. */
+async function runTorTest() {
+  attachSniffer();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const outDir = fs.mkdtempSync(path.join(app.getPath('temp'), 'dave-tortest-'));
+  settings.outputDir = outDir;
+  settings.lang = 'en';
+  settings.updateCheck = false;
+  settings.torEnabled = true;
+  syncTorComponents();
+  saveSettings();
+
+  const browserSes = session.fromPartition(PARTITION);
+  const mediaSes = session.fromPartition('bv-proxy');
+  const result = {
+    ok: false,
+    startupGate: {},
+    ui: {},
+    network: {},
+    proxy: {},
+    webrtc: {},
+    args: {},
+    dns: {},
+    components: {},
+    disable: {},
+    runtime: {},
+  };
+  let mockSocks = null;
+
+  const torPersisted = () => {
+    try { return JSON.parse(fs.readFileSync(settingsFile(), 'utf8')).torEnabled === true; } catch { return null; }
+  };
+  const componentUpdates = () => {
+    try { return components && typeof components.updatesEnabled === 'boolean' ? components.updatesEnabled : null; } catch { return null; }
+  };
+  const resolveProxies = async () => ({
+    browser: await browserSes.resolveProxy('https://example.com'),
+    media: await mediaSes.resolveProxy('https://example.com'),
+    app: await session.defaultSession.resolveProxy('https://example.com'),
+  });
+  const readWebrtc = () => {
+    const list = [];
+    for (const wc of webContents.getAllWebContents()) {
+      let policy = '';
+      try { policy = wc.getWebRTCIPHandlingPolicy(); } catch { /* ignore */ }
+      list.push({ type: wc.getType(), policy });
+    }
+    return {
+      list,
+      allDisabled: list.length > 0 && list.every((item) => item.policy === 'disable_non_proxied_udp'),
+      allDefault: list.length > 0 && list.every((item) => item.policy === 'default'),
+    };
+  };
+  const readArgs = () => {
+    const args = baseArgs();
+    const index = args.indexOf('--proxy');
+    const proxy = index >= 0 ? args[index + 1] : '';
+    const expected = settings.torEnabled ? `socks5h://127.0.0.1:${torPort || 1}` : '';
+    return {
+      hasProxy: index >= 0,
+      ok: settings.torEnabled ? Boolean(torPort) && proxy === expected : index < 0,
+    };
+  };
+  const fetchCheck = async (fetcher) => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 30000);
+    try {
+      const res = await fetcher('https://check.torproject.org/api/ip', { signal: ctl.signal });
+      const body = await res.text();
+      let data = null;
+      try { data = JSON.parse(body); } catch { /* ignore */ }
+      return {
+        ok: Boolean(res.ok && data && data.IsTor === true),
+        isTor: Boolean(data && data.IsTor),
+        status: res.status,
+      };
+    } catch (e) {
+      return { ok: false, isTor: false, error: String((e && e.message) || e).slice(0, 180) };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const waitFor = async (predicate, timeout, label) => {
+    const started = Date.now();
+    while (Date.now() - started < timeout) {
+      try { if (await predicate()) return true; } catch { /* ignore */ }
+      await sleep(200);
+    }
+    throw new Error(`Timed out waiting for ${label}`);
+  };
+  const waitForConnected = async (timeout = 130000) => {
+    const started = Date.now();
+    while (Date.now() - started < timeout) {
+      if (torState.state === 'connected') return true;
+      if (torState.state === 'error') {
+        throw new Error(`Tor error: ${torState.errorCode} ${torState.errorDetail}`.slice(0, 400));
+      }
+      await sleep(200);
+    }
+    throw new Error('Tor did not connect in time');
+  };
+  const startSocksMock = () => new Promise((resolve, reject) => {
+    let seen = '';
+    const server = nodeNet.createServer((socket) => {
+      let buf = Buffer.alloc(0);
+      let stage = 0;
+      const fail = () => { try { socket.destroy(); } catch { /* ignore */ } };
+      socket.on('error', fail);
+      socket.on('data', (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        let progressed = true;
+        while (progressed && !socket.destroyed) {
+          progressed = false;
+          if (stage === 0) {
+            if (buf.length < 2) continue;
+            if (buf[0] !== 5) return fail();
+            const n = buf[1];
+            if (buf.length < 2 + n) continue;
+            buf = buf.subarray(2 + n);
+            socket.write(Buffer.from([5, 0]));
+            stage = 1;
+            progressed = true;
+          } else if (stage === 1) {
+            if (buf.length < 5) continue;
+            if (buf[0] !== 5) return fail();
+            const atyp = buf[3];
+            let need = 0;
+            if (atyp === 1) need = 4 + 4 + 2;
+            else if (atyp === 3) need = 4 + 1 + buf[4] + 2;
+            else if (atyp === 4) need = 4 + 16 + 2;
+            else return fail();
+            if (buf.length < need) continue;
+            if (atyp === 3) {
+              const len = buf[4];
+              seen = buf.subarray(5, 5 + len).toString('utf8');
+            } else {
+              seen = `ATYP_${atyp}`;
+            }
+            buf = buf.subarray(need);
+            socket.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
+            stage = 2;
+            progressed = true;
+          } else if (stage === 2) {
+            if (!buf.includes(Buffer.from('\r\n\r\n'))) continue;
+            socket.write('HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+            socket.end();
+            stage = 3;
+            progressed = true;
+          }
+        }
+      });
+    });
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port, seen: () => seen }));
+  });
+  const runDnsCheck = async () => {
+    const mock = await startSocksMock();
+    mockSocks = mock;
+    try {
+      const ses = session.fromPartition('dave-dns-check');
+      await ses.setProxy({ mode: 'fixed_servers', proxyRules: `socks5://127.0.0.1:${mock.port}` });
+      await sleep(250);
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 15000);
+      try {
+        const res = await ses.fetch('http://tor-dns-check.invalid/', { signal: ctl.signal });
+        await sleep(200);
+        const seen = mock.seen();
+        return {
+          ok: res.status === 204 && seen.toLowerCase() === 'tor-dns-check.invalid',
+          remote: seen.toLowerCase() === 'tor-dns-check.invalid',
+          seen,
+          status: res.status,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    } finally {
+      try { if (mock.server.closeAllConnections) mock.server.closeAllConnections(); } catch { /* ignore */ }
+      try { mock.server.close(); } catch { /* ignore */ }
+      mockSocks = null;
+    }
+  };
+
+  let main = null;
+  let rendererEval = null;
+  let waitUi = null;
+  let readUi = null;
+  const toggleTor = async (checked) => {
+    await rendererEval(`(() => {
+      const el = document.getElementById('tor-toggle');
+      el.checked = ${checked ? 'true' : 'false'};
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`, true);
+  };
+
+  try {
+    createWindow({ hidden: true });
+    main = mainWindow;
+    result.windowHidden = !main.isVisible();
+    rendererEval = (code, gesture = false) => main.webContents.executeJavaScript(code, gesture);
+    waitUi = async (code, timeout = 30000) => {
+      const started = Date.now();
+      while (Date.now() - started < timeout) {
+        try {
+          if (!main.isDestroyed() && await rendererEval(code)) return true;
+        } catch { /* ignore */ }
+        await sleep(200);
+      }
+      return false;
+    };
+    readUi = async () => JSON.parse(await rendererEval(`JSON.stringify({
+      gateHidden: document.getElementById('tor-gate').classList.contains('hidden'),
+      gateTitle: document.getElementById('tor-gate-title').textContent,
+      gateOffHidden: document.getElementById('tor-gate-off').classList.contains('hidden'),
+      gateRetryHidden: document.getElementById('tor-gate-retry').classList.contains('hidden'),
+      chipVisible: !document.getElementById('btn-tor').classList.contains('hidden'),
+      toggleChecked: document.getElementById('tor-toggle').checked,
+      toggleDisabled: document.getElementById('tor-toggle').disabled,
+      status: document.getElementById('tor-status-text').textContent,
+      retryHidden: document.getElementById('tor-retry').classList.contains('hidden'),
+      settingsOpen: !document.getElementById('settings-modal').classList.contains('hidden'),
+      tabs: document.querySelectorAll('#tab-list .tab').length,
+    })`));
+
+    const gateVisible = await waitUi('Boolean(document.getElementById("tor-gate") && !document.getElementById("tor-gate").classList.contains("hidden"))', 30000);
+    const gateUi = await readUi();
+    result.startupGate.visible = gateVisible;
+    result.startupGate.gateUi = gateUi;
+    if (!gateVisible) throw new Error('Tor startup gate did not appear');
+
+    await enqueueTor(() => startTorEngine());
+    await waitForConnected();
+    result.startupGate.connected = true;
+    result.startupGate.gateClosed = await waitUi('document.getElementById("tor-gate").classList.contains("hidden")', 15000);
+    result.startupGate.tabsRestored = await waitUi('document.querySelectorAll("#tab-list .tab").length > 0', 20000);
+    try {
+      result.startupGate.guest = await waitFor(
+        () => webContents.getAllWebContents().some((wc) => wc.getType() === 'webview'), 15000, 'webview'
+      );
+    } catch (e) {
+      result.startupGate.guest = false;
+      result.startupGate.guestError = String((e && e.message) || e);
+    }
+    await sleep(400);
+    result.ui.connected = await readUi();
+    result.args.enabled = readArgs();
+    result.settingsEnabled = torPersisted();
+    result.components.enabled = componentUpdates();
+
+    await rendererEval('document.getElementById("btn-settings").click(); true', true);
+    result.ui.settingsOpen = await waitUi('!document.getElementById("settings-modal").classList.contains("hidden")', 10000);
+    if (result.ui.settingsOpen) {
+      await sleep(250);
+      result.ui.settings = await readUi();
+    }
+
+    result.proxy.enabled = await resolveProxies();
+    result.webrtc.enabled = readWebrtc();
+
+    result.network.browser = await fetchCheck((url, init) => browserSes.fetch(url, init));
+    await sleep(250);
+    result.network.media = await fetchCheck((url, init) => mediaSes.fetch(url, init));
+    await sleep(250);
+    result.network.app = await fetchCheck((url, init) => net.fetch(url, init));
+
+    try {
+      result.dns = await runDnsCheck();
+    } catch (e) {
+      result.dns = { ok: false, error: String((e && e.message) || e).slice(0, 200) };
+    }
+
+    await toggleTor(false);
+    result.disable.off = await waitFor(() => !settings.torEnabled && torState.state === 'off' && !torProc, 25000, 'Tor off');
+    await sleep(350);
+    result.disable.proxy = await resolveProxies();
+    result.disable.webrtc = readWebrtc();
+    result.disable.args = readArgs();
+    result.disable.settingsFile = torPersisted();
+    result.disable.procStopped = torProc === null;
+    result.disable.components = componentUpdates();
+    result.disable.ui = await readUi();
+
+    await toggleTor(true);
+    await waitFor(
+      () => settings.torEnabled && ['starting', 'connecting', 'connected'].includes(torState.state),
+      10000, 'Tor to start again'
+    );
+    await waitForConnected();
+    result.runtime.connected = true;
+    result.runtime.uiOk = await waitUi(
+      'document.getElementById("tor-status-text").textContent === ' + JSON.stringify(LOCALES.en['tor.statusConnected']),
+      10000
+    );
+    await sleep(350);
+    result.runtime.proxy = await resolveProxies();
+    result.runtime.webrtc = readWebrtc();
+    result.runtime.args = readArgs();
+    result.runtime.settingsFile = torPersisted();
+    result.runtime.components = componentUpdates();
+    result.runtime.network = await fetchCheck((url, init) => browserSes.fetch(url, init));
+    result.runtime.ui = await readUi();
+
+    await toggleTor(false);
+    result.runtime.finalOff = await waitFor(() => !settings.torEnabled && torState.state === 'off' && !torProc, 25000, 'final Tor off');
+    await sleep(350);
+    result.runtime.finalUi = await readUi();
+    result.runtime.finalSettingsFile = torPersisted();
+    result.runtime.finalProxy = await resolveProxies();
+    result.runtime.finalWebrtc = readWebrtc();
+
+    const netOk = (sample) => Boolean(sample && sample.ok && sample.isTor === true);
+    const socksOn = (proxy) => ['browser', 'media', 'app'].every((key) => /socks5/i.test(String((proxy || {})[key] || '')));
+    const direct = (proxy) => ['browser', 'media', 'app'].every((key) => /\bDIRECT\b/i.test(String((proxy || {})[key] || '')));
+    const compOff = (value) => value === null || value === false;
+    const compOn = (value) => value === null || value === true;
+    const checks = {
+      windowHidden: result.windowHidden === true,
+      gateVisible,
+      gateLoading: gateUi.gateTitle === LOCALES.en['tor.gateTitle']
+        && gateUi.gateOffHidden === false && gateUi.gateRetryHidden === true,
+      tabsBlockedByGate: gateUi.tabs === 0,
+      gateClosed: result.startupGate.gateClosed === true,
+      tabsRestored: result.startupGate.tabsRestored === true,
+      guestReady: result.startupGate.guest === true,
+      connectedUi: result.ui.connected.gateHidden === true
+        && result.ui.connected.chipVisible === true
+        && result.ui.connected.toggleChecked === true
+        && result.ui.connected.status === LOCALES.en['tor.statusConnected'],
+      settingsOpened: result.ui.settingsOpen === true,
+      settingsConnectedUi: Boolean(result.ui.settings)
+        && result.ui.settings.toggleChecked === true
+        && result.ui.settings.status === LOCALES.en['tor.statusConnected']
+        && result.ui.settings.retryHidden === true,
+      networkThroughTor: netOk(result.network.browser) && netOk(result.network.media) && netOk(result.network.app),
+      proxyApplied: socksOn(result.proxy.enabled),
+      webrtcBlocked: result.webrtc.enabled.allDisabled === true,
+      ytdlpProxy: result.args.enabled.ok === true,
+      remoteDns: result.dns.ok === true && result.dns.remote === true,
+      settingsPersistedOn: result.settingsEnabled === true,
+      componentsOff: compOff(result.components.enabled),
+      disabled: result.disable.off === true && result.disable.procStopped === true,
+      proxyCleared: direct(result.disable.proxy),
+      webrtcRestored: result.disable.webrtc.allDefault === true,
+      ytdlpDirect: result.disable.args.ok === true,
+      settingsPersistedOff: result.disable.settingsFile === false,
+      disableUi: result.disable.ui.gateHidden === true
+        && result.disable.ui.chipVisible === false
+        && result.disable.ui.toggleChecked === false
+        && result.disable.ui.status === LOCALES.en['tor.statusOff'],
+      componentsOn: compOn(result.disable.components),
+      runtimeStarted: result.runtime.connected === true && result.runtime.settingsFile === true,
+      runtimeUi: result.runtime.uiOk === true
+        && result.runtime.ui.chipVisible === true
+        && result.runtime.ui.toggleChecked === true
+        && result.runtime.ui.status === LOCALES.en['tor.statusConnected'],
+      runtimeProxy: socksOn(result.runtime.proxy),
+      runtimeWebrtc: result.runtime.webrtc.allDisabled === true,
+      runtimeYtdlp: result.runtime.args.ok === true,
+      runtimeNetwork: netOk(result.runtime.network),
+      runtimeComponentsOff: compOff(result.runtime.components),
+      finalOff: result.runtime.finalOff === true && result.runtime.finalSettingsFile === false,
+      finalUi: result.runtime.finalUi.gateHidden === true
+        && result.runtime.finalUi.chipVisible === false
+        && result.runtime.finalUi.toggleChecked === false
+        && result.runtime.finalUi.status === LOCALES.en['tor.statusOff'],
+      finalProxy: direct(result.runtime.finalProxy),
+      finalWebrtc: result.runtime.finalWebrtc.allDefault === true,
+    };
+    result.checks = checks;
+    result.ok = Object.values(checks).every(Boolean);
+  } catch (e) {
+    result.error = String((e && e.message) || e).slice(0, 1000);
+    result.tor = {
+      state: torState.state,
+      errorCode: torState.errorCode,
+      errorDetail: String(torState.errorDetail || '').slice(0, 300),
+    };
+    result.ok = false;
+    try { if (readUi) result.ui.failure = await readUi(); } catch { /* ignore */ }
+  } finally {
+    if (settings.torEnabled) {
+      try { await setTorEnabled(false); } catch { /* ignore */ }
+    }
+    if (mockSocks) {
+      try { if (mockSocks.server.closeAllConnections) mockSocks.server.closeAllConnections(); } catch { /* ignore */ }
+      try { mockSocks.server.close(); } catch { /* ignore */ }
+      mockSocks = null;
+    }
+    try { fs.rmSync(outDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+
+  console.log('TOR_TEST_RESULT:' + JSON.stringify(result));
+  app.exit(result.ok ? 0 : 1);
 }
 
 async function runScreenshot(outPath) {
@@ -7674,14 +8549,18 @@ if (!singleLock) {
   });
 
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+  // Widevine component updates must not bypass Tor. Protected playback still
+  // uses the CDM bundled with DAVE.
+  if (startupTorEnabled()) app.commandLine.appendSwitch('disable-component-update');
   if (!startupHardwareAcceleration()) app.disableHardwareAcceleration();
 
   app.whenReady().then(async () => {
     try { app.setDesktopName('dave.desktop'); } catch { /* ignore */ }
     migrateOldData();
-    await prepareWidevine();
-    installWidevine();
     loadSettings();
+    syncTorComponents();
+    if (!settings.torEnabled) await prepareWidevine();
+    installWidevine();
     loadDownloadJobs();
     registerIpc();
     Menu.setApplicationMenu(null);
@@ -7692,6 +8571,7 @@ if (!singleLock) {
     if (args.includes('--audio-group-test')) return runAudioGroupTest();
     if (args.includes('--fullscreen-policy-test')) return runFullscreenPolicyTest();
     if (args.includes('--record-stop-test')) return runRecordStopTest();
+    if (args.includes('--tor-test')) return runTorTest();
     if (args.includes('--smoke')) return runSmoke();
     if (args.includes('--ui-test')) return runUiTest();
     if (args.includes('--proxy-debug')) return runProxyDebug();
@@ -7706,13 +8586,11 @@ if (!singleLock) {
     if (shotArg) return runScreenshot(shotArg.split('=')[1]);
 
     attachSniffer();
+    if (settings.torEnabled) {
+      try { await enqueueTor(() => startTorEngine()); } catch { /* error state is reported in the window */ }
+    }
     createWindow();
-
-    setTimeout(() => {
-      if (settings.updateCheck === false) return;
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      checkForUpdates().catch(() => {});
-    }, 2500);
+    maybeStartStartupUpdateCheck();
 
     app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
   });
@@ -7748,8 +8626,21 @@ if (!singleLock) {
     if (process.platform !== 'darwin') app.quit();
   });
 
+  app.on('will-quit', () => {
+    const proc = torProc;
+    torProc = null;
+    if (torBootTimer) {
+      clearTimeout(torBootTimer);
+      torBootTimer = null;
+    }
+    if (proc) {
+      try { proc.kill('SIGTERM'); } catch { /* ignore */ }
+    }
+  });
+
   app.on('web-contents-created', (_e, contents) => {
     attachEditing(contents);
+    try { contents.setWebRTCIPHandlingPolicy(torWebRtcPolicy()); } catch { /* ignore */ }
     if (contents.getType() === 'webview') return; // guests have a dedicated handler in did-attach-webview
     contents.setWindowOpenHandler(({ url }) => {
       if (/^https?:/i.test(url)) shell.openExternal(url);

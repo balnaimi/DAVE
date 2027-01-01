@@ -70,6 +70,21 @@ const adblockCount = $('adblock-count');
 const streamCount = $('stream-count');
 const btnFolder = $('btn-folder');
 const btnSettings = $('btn-settings');
+const btnTor = $('btn-tor');
+const btnTorDot = $('btn-tor-dot');
+const torToggle = $('tor-toggle');
+const torDot = $('tor-dot');
+const torStatusText = $('tor-status-text');
+const torRetry = $('tor-retry');
+const torProgress = $('tor-progress');
+const torProgressFill = $('tor-progress-fill');
+const torGate = $('tor-gate');
+const torGateTitle = $('tor-gate-title');
+const torGateText = $('tor-gate-text');
+const torGateProgress = $('tor-gate-progress');
+const torGateProgressFill = $('tor-gate-progress-fill');
+const torGateRetry = $('tor-gate-retry');
+const torGateOff = $('tor-gate-off');
 const streamList = $('stream-list');
 const emptyState = $('empty-state');
 const btnClear = $('btn-clear');
@@ -80,6 +95,12 @@ const downloadsPanel = $('downloads');
 const dlList = $('dl-list');
 const toastWrap = $('toast-wrap');
 let currentSettings = null;
+const torStateNames = ['off', 'starting', 'connecting', 'connected', 'stopping', 'error'];
+let torUi = { enabled: false, state: 'off', progress: 0, errorCode: '', errorDetail: '', seq: -1 };
+let torUiSeq = -1;
+let torUiKnown = false;
+let torGateActive = false;
+let torGateResolve = null;
 
 const settingsModal = $('settings-modal');
 const historyModal = $('history-modal');
@@ -3145,12 +3166,15 @@ function closeSettings() {
   scheduleAutoClean(currentPageKey());
 }
 
-btnSettings.addEventListener('click', async () => {
+async function openSettings() {
+  if (torGateActive) return;
   closeContinueWatching();
   await refreshSettings();
+  await refreshTorStatus();
   autoCleanAfterSettings = false;
   settingsModal.classList.remove('hidden');
-});
+}
+btnSettings.addEventListener('click', openSettings);
 $('settings-close').addEventListener('click', closeSettings);
 $('settings-done').addEventListener('click', closeSettings);
 
@@ -3600,6 +3624,308 @@ if (updateAutoCheckbox) updateAutoCheckbox.addEventListener('change', async () =
   renderUpdateUi();
 });
 
+/* ------------------------------- Tor ------------------------------- */
+
+function torErrorKey(code) {
+  switch (String(code || '')) {
+    case 'missing': return 'tor.error.missing';
+    case 'spawn': return 'tor.error.spawn';
+    case 'exit': return 'tor.error.exit';
+    case 'timeout': return 'tor.error.timeout';
+    case 'port': return 'tor.error.port';
+    case 'proxy': return 'tor.error.proxy';
+    case 'data': return 'tor.error.data';
+    default: return 'tor.error.failed';
+  }
+}
+
+function torStatusTextFor(state, compact = false) {
+  const st = state && state.state;
+  if (st === 'connected') return t('tor.statusConnected');
+  if (st === 'error') return compact ? t('tor.statusError') : t(torErrorKey(state.errorCode));
+  if (st === 'connecting') {
+    const percent = Math.round(Number(state.progress) || 0);
+    return percent > 0 ? t('tor.statusConnecting', { percent }) : t('tor.statusStarting');
+  }
+  if (st === 'starting') return t('tor.statusStarting');
+  if (st === 'stopping') return t('tor.statusStopping');
+  return t('tor.statusOff');
+}
+
+function torDotClass(state) {
+  if (!state) return 'off';
+  if (state.state === 'connected') return 'connected';
+  if (state.state === 'error') return 'error';
+  if (state.state === 'starting' || state.state === 'connecting' || state.state === 'stopping') return 'connecting';
+  return 'off';
+}
+
+function setTorDot(el, cls) {
+  if (!el) return;
+  el.classList.remove('off', 'connected', 'connecting', 'error');
+  el.classList.add(cls);
+}
+
+function torStartupSettled(state) {
+  return Boolean(state && (state.state === 'connected' || (!state.enabled && state.state === 'off')));
+}
+
+function torHasRemoteTabs() {
+  return tabs.some((tab) => {
+    if (!tab || !tab.view) return false;
+    let url = tab.url || '';
+    try { url = typeof tab.view.getURL === 'function' ? tab.view.getURL() : url; } catch { /* ignore */ }
+    return /^https?:/i.test(String(url || ''));
+  });
+}
+
+function reloadTorTabs() {
+  try { api.allowNavigation(); } catch { /* ignore */ }
+  for (const tab of tabs) {
+    if (!tab || !tab.view) continue;
+    let url = tab.url || '';
+    try { url = typeof tab.view.getURL === 'function' ? tab.view.getURL() : url; } catch { /* ignore */ }
+    if (!/^https?:/i.test(String(url || ''))) continue;
+    try { tab.view.reload(); } catch { /* ignore */ }
+  }
+}
+
+function notifyTorConnected() {
+  if (torHasRemoteTabs()) {
+    toast(t('tor.connectedToast'), 'ok', {
+      actionLabel: t('tor.reloadPages'),
+      onAction: reloadTorTabs,
+      duration: 8000,
+    });
+  } else {
+    toast(t('tor.connectedToast'), 'ok');
+  }
+}
+
+function renderTorUi() {
+  const state = torUi;
+  if (btnTor) {
+    btnTor.classList.toggle('hidden', !state.enabled);
+    btnTor.classList.remove('connected', 'connecting', 'error');
+    if (state.enabled) {
+      const cls = torDotClass(state);
+      if (cls === 'connecting') btnTor.classList.add('connecting');
+      else if (cls !== 'off') btnTor.classList.add(cls);
+      const status = torStatusTextFor(state, true);
+      const title = t('tor.chipTitle', { status });
+      btnTor.title = title;
+      btnTor.setAttribute('aria-label', title);
+      setTorDot(btnTorDot, cls);
+    }
+  }
+  if (torToggle) {
+    torToggle.checked = state.enabled;
+    torToggle.disabled = state.state === 'stopping';
+  }
+  if (torStatusText) {
+    torStatusText.textContent = torStatusTextFor(state);
+    torStatusText.title = state.state === 'error' && state.errorDetail ? state.errorDetail : '';
+  }
+  setTorDot(torDot, torDotClass(state));
+  if (torRetry) torRetry.classList.toggle('hidden', !(state.enabled && state.state === 'error'));
+  if (torProgress) {
+    const active = state.enabled && (state.state === 'starting' || state.state === 'connecting');
+    torProgress.classList.toggle('hidden', !active);
+    if (active) {
+      const percent = Math.max(6, Math.min(100, Number(state.progress) || 0));
+      if (torProgressFill) torProgressFill.style.width = `${percent}%`;
+      torProgress.setAttribute('aria-valuenow', String(Math.round(Number(state.progress) || 0)));
+    } else if (torProgressFill) {
+      torProgressFill.style.width = '0%';
+      torProgress.setAttribute('aria-valuenow', '0');
+    }
+  }
+  if (torGateActive) renderTorGate();
+}
+
+function renderTorGate() {
+  if (!torGate) return;
+  if (!torGateActive) {
+    torGate.classList.add('hidden');
+    return;
+  }
+  const state = torUi;
+  const mode = state.state === 'error' ? 'error' : state.state === 'stopping' ? 'stopping' : 'loading';
+  torGate.classList.remove('hidden', 'loading', 'error', 'stopping');
+  torGate.classList.add(mode);
+  let title = t('tor.gateTitle');
+  let text = t('tor.gateHint');
+  let showProgress = true;
+  let showRetry = false;
+  let showOff = true;
+  if (mode === 'error') {
+    title = t('tor.gateErrorTitle');
+    text = `${torStatusTextFor(state)} ${t('tor.errorAction')}`;
+    showProgress = false;
+    showRetry = true;
+  } else if (mode === 'stopping') {
+    title = t('tor.statusStopping');
+    text = t('tor.gateStoppingHint');
+    showProgress = false;
+    showOff = false;
+  }
+  if (torGateTitle) torGateTitle.textContent = title;
+  if (torGateText) torGateText.textContent = text;
+  if (torGateProgress) {
+    torGateProgress.classList.toggle('hidden', !showProgress);
+    if (showProgress) {
+      const percent = Math.max(6, Math.min(100, Number(state.progress) || 0));
+      if (torGateProgressFill) torGateProgressFill.style.width = `${percent}%`;
+      torGateProgress.setAttribute('aria-valuenow', String(Math.round(Number(state.progress) || 0)));
+    } else if (torGateProgressFill) {
+      torGateProgressFill.style.width = '0%';
+    }
+  }
+  if (torGateRetry) torGateRetry.classList.toggle('hidden', !showRetry);
+  if (torGateOff) torGateOff.classList.toggle('hidden', !showOff);
+  torGate.setAttribute('aria-busy', mode === 'loading' ? 'true' : 'false');
+}
+
+function showTorGate() {
+  if (!torGate) return;
+  if (torGateActive) return;
+  torGateActive = true;
+  try { document.getElementById('app').inert = true; } catch { /* ignore */ }
+  renderTorGate();
+  const focusTarget = torGate.classList.contains('error') ? torGateRetry : torGateOff;
+  try { if (focusTarget && !focusTarget.classList.contains('hidden')) focusTarget.focus(); } catch { /* ignore */ }
+}
+
+function finishTorGate() {
+  if (!torGateActive) return;
+  torGateActive = false;
+  if (torGate) torGate.classList.add('hidden');
+  try { document.getElementById('app').inert = false; } catch { /* ignore */ }
+  const resolve = torGateResolve;
+  torGateResolve = null;
+  if (resolve) resolve();
+}
+
+function waitForTorGate() {
+  return new Promise((resolve) => {
+    if (!torGate) { resolve(); return; }
+    torGateResolve = resolve;
+    showTorGate();
+  });
+}
+
+function handleTorStatus(raw, options = {}) {
+  if (!raw || typeof raw !== 'object') return;
+  const hasSeq = raw.seq !== undefined && raw.seq !== null && Number.isFinite(Number(raw.seq));
+  const seq = hasSeq ? Number(raw.seq) : null;
+  if (seq !== null && seq < torUiSeq) return;
+  if (seq !== null) torUiSeq = seq;
+  const previous = torUi;
+  const hadUi = torUiKnown;
+  const state = torStateNames.includes(String(raw.state)) ? String(raw.state) : 'off';
+  torUi = {
+    enabled: raw.enabled === true,
+    state,
+    progress: Math.max(0, Math.min(100, Number(raw.progress) || 0)),
+    errorCode: String(raw.errorCode || ''),
+    errorDetail: String(raw.errorDetail || ''),
+    seq: seq === null ? torUiSeq : seq,
+  };
+  torUiKnown = true;
+  if (currentSettings) currentSettings.torEnabled = torUi.enabled;
+  renderTorUi();
+  if (torGateActive) {
+    if (torUi.state === 'connected' && torUi.enabled) {
+      finishTorGate();
+      notifyTorConnected();
+    } else if (!torUi.enabled && torUi.state === 'off') {
+      finishTorGate();
+      toast(t('tor.disabledToast'), 'ok');
+    } else {
+      renderTorGate();
+    }
+    return;
+  }
+  if (options.initial || !hadUi) return;
+  if (previous.state !== 'connected' && torUi.state === 'connected' && torUi.enabled) {
+    notifyTorConnected();
+  } else if (previous.state !== 'error' && torUi.state === 'error' && torUi.enabled) {
+    toast(torStatusTextFor(torUi), 'err');
+  } else if (previous.state !== 'off' && !torUi.enabled && torUi.state === 'off') {
+    toast(t('tor.disabledToast'), 'ok');
+  }
+}
+
+async function refreshTorStatus() {
+  try {
+    const status = await api.torStatus();
+    if (status) handleTorStatus(status, { initial: true });
+  } catch { /* ignore */ }
+}
+
+if (btnTor) btnTor.addEventListener('click', async () => {
+  if (torGateActive) return;
+  await openSettings();
+  const section = $('tor-section');
+  if (section) { try { section.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ } }
+  if (torToggle) { try { torToggle.focus(); } catch { /* ignore */ } }
+});
+
+if (torToggle) torToggle.addEventListener('change', async () => {
+  const wanted = torToggle.checked;
+  if (currentSettings) currentSettings.torEnabled = wanted;
+  try {
+    await api.setSettings({ torEnabled: wanted });
+  } catch {
+    if (currentSettings) currentSettings.torEnabled = !wanted;
+    torToggle.checked = !wanted;
+    toast(t('tor.switchFailed'), 'err');
+    return;
+  }
+  await refreshTorStatus();
+});
+
+if (torRetry) torRetry.addEventListener('click', async () => {
+  torRetry.disabled = true;
+  try {
+    await api.retryTor();
+  } catch {
+    toast(t('tor.switchFailed'), 'err');
+  } finally {
+    torRetry.disabled = false;
+  }
+  await refreshTorStatus();
+});
+
+if (torGateRetry) torGateRetry.addEventListener('click', async () => {
+  torGateRetry.disabled = true;
+  try {
+    await api.retryTor();
+  } catch {
+    toast(t('tor.switchFailed'), 'err');
+  } finally {
+    torGateRetry.disabled = false;
+  }
+  await refreshTorStatus();
+});
+
+if (torGateOff) torGateOff.addEventListener('click', async () => {
+  torGateOff.disabled = true;
+  try {
+    await api.setSettings({ torEnabled: false });
+  } catch {
+    torGateOff.disabled = false;
+    toast(t('tor.switchFailed'), 'err');
+  }
+  await refreshTorStatus();
+});
+
+window.addEventListener('dave:language', () => {
+  renderTorUi();
+});
+
+renderTorUi();
+
 /* ------------------------------- Init ------------------------------- */
 
 (async function init() {
@@ -3612,6 +3938,17 @@ if (updateAutoCheckbox) updateAutoCheckbox.addEventListener('change', async () =
     if (versionEl) { versionEl.textContent = 'v' + appVersion; versionEl.title = t('settings.version') + ' ' + appVersion; }
     applyTitle('');
   } catch { /* ignore */ }
+  // Tor (when enabled) must be connected before tabs start loading. A failing
+  // tunnel leaves the session proxy fail-closed, so restored tabs could only
+  // show network errors until the user retries or turns Tor off.
+  try { api.onTorStatus((status) => handleTorStatus(status)); } catch { /* ignore */ }
+  try {
+    const status = await api.torStatus();
+    if (status) handleTorStatus(status, { initial: true });
+  } catch { /* ignore */ }
+  if (currentSettings && currentSettings.torEnabled && (!torUiKnown || !torStartupSettled(torUi))) {
+    await waitForTorGate();
+  }
   try { playerToken = await api.playerToken(); } catch { /* ignore */ }
   try {
     bookmarks = await api.bookmarks();
